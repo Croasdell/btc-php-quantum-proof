@@ -53,6 +53,7 @@ Real sizes for planning (later milestones):
 composer install        # PHP 8.3+, Composer, OpenSSL 4.x CLI required
 ./vendor/bin/phpunit    # run the full test suite
 php bin/regtest.php     # local demo: mine a chain, spend, print balances
+php bin/regtest-net.php # multi-node demo: 3 nodes sync + relay transactions
 ```
 
 ## Run the tests
@@ -91,6 +92,16 @@ wallets, mines to Alice until the genesis coinbase matures (100 blocks),
 then Alice spends it to Bob. Balances are printed (Alice 5050 coins,
 Bob 50 coins) and the chain is persisted under `[data-dir]` (default: a
 folder in the system temp directory). Use a fresh data directory per run.
+
+```bash
+php bin/regtest-net.php [base-data-dir]
+```
+
+Starts three fully connected nodes on `127.0.0.1` with separate data
+folders, mines on node 1 and shows the others syncing, submits Alice's
+spend of the matured genesis coinbase to Bob (node 3) and shows it being
+relayed to every mempool and mined by node 1, then prints each node's
+height, tip, cumulative work and QBTC balances.
 
 ## Status
 
@@ -156,7 +167,27 @@ folder in the system temp directory). Use a fresh data directory per run.
   chains, the shorter switches to the longer). Peers are penalised for
   invalid headers/blocks (+100, disconnect), unsolicited blocks (+20)
   and junk floods, with a per-peer message rate limit (50/sec).
-- M6c — Mempool & transaction relay (planned)
+- M6c — Mempool, transaction relay, mining & most-work chain selection:
+  done. The mempool fully validates transactions on admission (UTXO/
+  pooled-parent resolution, signature verification, coinbase maturity,
+  no in-pool double spends, money-cap and output≤input checks), enforces
+  a minimum fee rate and a byte cap with lowest-fee-rate eviction, and
+  is refreshed after every best-chain change — confirmed/conflicting
+  entries drop out and still-valid transactions from disconnected
+  blocks are re-admitted after reorgs. Transactions relay with
+  `inv`/`getdata`/`tx` (known transactions are never re-relayed;
+  invalid/conflicting ones from a peer earn the full +100 penalty and a
+  disconnect). `Node::mineBlock()` pulls pooled transactions in
+  fee-rate order within the block size/weight limits and the coinbase
+  collects subsidy + fees. The best chain is now selected by
+  **cumulative work, not block count** (a shorter, heavier chain wins;
+  losing branches are held in a bounded in-memory side pool), and if a
+  fork block fails validation after the tip was disconnected, the
+  original chain is restored exactly and the bad block (plus
+  descendants) is marked invalid — all covered by tests including a
+  cross-node relay-and-mine scenario. `php bin/regtest-net.php` runs
+  three connected nodes through mine → sync → relay → mine and prints
+  QBTC balances.
 
 This project studied the (Unlicense) `bitcoin-php` library for structure and
 ideas only; all code here is written fresh.

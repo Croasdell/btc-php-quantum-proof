@@ -22,7 +22,12 @@ use BtcQuantumProof\Network\ProtocolException;
 use BtcQuantumProof\Network\SyncMessages;
 use BtcQuantumProof\Serializer\BlockSerializer;
 use BtcQuantumProof\Serializer\Varint;
+use BtcQuantumProof\Transaction\Input;
+use BtcQuantumProof\Transaction\OutPoint;
 use BtcQuantumProof\Transaction\Output;
+use BtcQuantumProof\Transaction\Signer;
+use BtcQuantumProof\Transaction\Transaction;
+use BtcQuantumProof\Transaction\Witness;
 use PHPUnit\Framework\TestCase;
 
 class SyncTest extends TestCase
@@ -89,7 +94,12 @@ class SyncTest extends TestCase
     /** A chain with only the (identical-across-nodes) genesis block. */
     private function genesisChain(): Blockchain
     {
-        $chain = new Blockchain($this->params(), self::$provider, ChainStoreFactory::inMemory(), $this->clock());
+        return $this->genesisChainWith($this->params());
+    }
+
+    private function genesisChainWith(ChainParams $params): Blockchain
+    {
+        $chain = new Blockchain($params, self::$provider, ChainStoreFactory::inMemory(), $this->clock());
         $chain->initGenesis(Output::payToAddress(50 * ChainParams::COIN, $this->addressFor(self::$alice)), $this->genesisTs);
         return $chain;
     }
@@ -102,15 +112,38 @@ class SyncTest extends TestCase
             Output::payToAddress(50 * ChainParams::COIN, $this->addressFor($payTo)),
             $height,
         );
-        $block = Block::create($chain->getTipHash(), [$coinbase], $timestamp, $chain->getParams()->getGenesisBits());
+        $bits = ProofOfWork::nextRequiredBits($height, $chain->getHeaders(), $chain->getParams());
+        $block = Block::create($chain->getTipHash(), [$coinbase], $timestamp, $bits);
         $block = ProofOfWork::mine($block);
         $chain->connectBlock($block);
         return $block;
     }
 
-    private function makeNode(Blockchain $chain): Node
+    /** A signed spend of $prevAmount paying $toAmount to $to, keeping $fee. */
+    private function spendTx(
+        OutPoint $prevOutPoint,
+        Output $prevOutput,
+        Key $signerKey,
+        Key $to,
+        int $toAmount,
+    ): Transaction {
+        $tx = new Transaction(version: 1);
+        $tx->addInput(new Input($prevOutPoint));
+        $tx->addOutput(Output::payToAddress($toAmount, $this->addressFor($to)));
+        $signer = new Signer(self::$provider, 'regtest');
+        $signer->signInput($tx, 0, $signerKey, $prevOutput);
+        return $tx;
+    }
+
+    private function makeNode(Blockchain $chain, bool $withMempool = false): Node
     {
-        $node = new Node($chain, new \BtcQuantumProof\Network\NetworkServer('regtest', '127.0.0.1', 0), $this->clock());
+        $node = new Node(
+            $chain,
+            new \BtcQuantumProof\Network\NetworkServer('regtest', '127.0.0.1', 0),
+            $this->clock(),
+            null,
+            $withMempool ? self::$provider : null,
+        );
         $node->start();
         $this->nodes[] = $node;
         return $node;
@@ -585,5 +618,344 @@ class SyncTest extends TestCase
             'rate-limited peer being disconnected',
         );
         $this->assertGreaterThanOrEqual(Node::BAN_THRESHOLD, $serverPeer->getBanScore());
+    }
+
+    // ------------------------------------------------- M6c fix 1: fork rollback
+
+    public function testFailedForkSwitchRollsBackToOriginalChain(): void
+    {
+        $coin = ChainParams::COIN;
+        $chain = $this->genesisChain();
+        $genesis = $chain->getBlock(0);
+        \assert($genesis !== null);
+        $this->mineNext($chain, self::$alice, $this->genesisTs + 600);
+        $t2 = $this->mineNext($chain, self::$alice, $this->genesisTs + 1200);
+
+        $utxoKeysBefore = array_keys($chain->getUtxoSet()->all());
+        sort($utxoKeysBefore);
+        $aliceBefore = $chain->getBalanceForLockHash(self::$alice->publicKeyHash());
+
+        // Fork from genesis: F1, F2 valid (side branch, equal work each
+        // step), F3 claims 51 coins — structurally fine, but its
+        // coinbase exceeds subsidy+fees, so it fails at connect time,
+        // after the switch has disconnected T1/T2.
+        $mkFork = function (string $prev, int $height, int $ts, int $amount) use ($chain): Block {
+            $cb = Block::coinbaseTx(
+                Output::payToAddress($amount, $this->addressFor(self::$bob)),
+                $height,
+            );
+            $bits = ProofOfWork::nextRequiredBits($height, $chain->getHeaders(), $chain->getParams());
+            return ProofOfWork::mine(Block::create($prev, [$cb], $ts, $bits));
+        };
+        $f1 = $mkFork($genesis->hash(), 1, $this->genesisTs + 600, 50 * $coin);
+        $f2 = $mkFork($f1->hash(), 2, $this->genesisTs + 1200, 50 * $coin);
+        $f3 = $mkFork($f2->hash(), 3, $this->genesisTs + 1800, 51 * $coin);
+
+        $this->assertSame(2, $chain->acceptBlock($f1), 'F1 side-stored (equal work path)');
+        $this->assertSame(2, $chain->acceptBlock($f2), 'F2 side-stored (ties tip work)');
+        $this->assertSame($t2->hash(), $chain->getTipHash());
+
+        try {
+            $chain->acceptBlock($f3);
+            $this->fail('Overclaiming fork block should be rejected');
+        } catch (\BtcQuantumProof\Block\InvalidBlockException $e) {
+            $this->assertStringContainsString('exceeds subsidy', $e->getMessage());
+        }
+
+        // Rolled back onto the original best chain, UTXO set identical.
+        $this->assertSame($t2->hash(), $chain->getTipHash());
+        $this->assertSame(2, $chain->getHeight());
+        $utxoKeysAfter = array_keys($chain->getUtxoSet()->all());
+        sort($utxoKeysAfter);
+        $this->assertSame($utxoKeysBefore, $utxoKeysAfter);
+        $this->assertSame($aliceBefore, $chain->getBalanceForLockHash(self::$alice->publicKeyHash()));
+        $this->assertSame(0, $chain->getBalanceForLockHash(self::$bob->publicKeyHash()));
+
+        // The bad block is remembered invalid and never retried; its
+        // child is marked invalid on arrival too.
+        $this->assertTrue($chain->isBlockInvalid($f3->hash()));
+        $f4 = $mkFork($f3->hash(), 4, $this->genesisTs + 2400, 50 * $coin);
+        try {
+            $chain->acceptBlock($f4);
+            $this->fail('Descendant of invalid block should be rejected');
+        } catch (\BtcQuantumProof\Block\InvalidBlockException) {
+            $this->addToAssertionCount(1);
+        }
+        $this->assertTrue($chain->isBlockInvalid($f4->hash()));
+        $this->assertSame($t2->hash(), $chain->getTipHash());
+    }
+
+    public function testNodeRollsBackWhenForkBlockFailsValidation(): void
+    {
+        $coin = ChainParams::COIN;
+        // Node's local chain: genesis + T1 (Alice).
+        $chainB = $this->genesisChain();
+        $genesis = $chainB->getBlock(0);
+        \assert($genesis !== null);
+        $t1 = $this->mineNext($chainB, self::$alice, $this->genesisTs + 600);
+        $nodeB = $this->makeNode($chainB);
+
+        // Fork branch F1 (valid), F2 (coinbase overclaim -> UTXO-stage
+        // failure after T1 is disconnected during the switch).
+        $mkFork = function (string $prev, int $height, int $ts, int $amount): Block {
+            $cb = Block::coinbaseTx(
+                Output::payToAddress($amount, $this->addressFor(self::$bob)),
+                $height,
+            );
+            return ProofOfWork::mine(Block::create($prev, [$cb], $ts, 0x207FFFFF));
+        };
+        $f1 = $mkFork($genesis->hash(), 1, $this->genesisTs + 600, 50 * $coin);
+        $f2 = $mkFork($f1->hash(), 2, $this->genesisTs + 1200, 51 * $coin);
+
+        [$client, $serverPeer] = $this->manualHandshake($nodeB, 2);
+        $this->awaitClientMessage($nodeB, $client, 'getheaders');
+        $client->sendMessage('headers', SyncMessages::encodeHeaders([$f1->getHeader(), $f2->getHeader()]));
+        $this->awaitClientMessage($nodeB, $client, 'getdata');
+        $client->sendMessage('block', SyncMessages::encodeBlock($f1));
+        $client->sendMessage('block', SyncMessages::encodeBlock($f2));
+
+        $this->pumpUntil(
+            static fn (): bool => !\in_array($serverPeer, $nodeB->getServer()->getPeers(), true),
+            static function () use ($nodeB, $client): void {
+                $nodeB->poll(5);
+                try {
+                    $client->readAvailable(0);
+                } catch (ProtocolException) {
+                }
+            },
+            'node banning the invalid fork block sender',
+        );
+
+        // Back on the original tip with the original UTXO set.
+        $this->assertSame($t1->hash(), $chainB->getTipHash());
+        $this->assertSame(1, $chainB->getHeight());
+        $this->assertSame(100 * $coin, $chainB->getBalanceForLockHash(self::$alice->publicKeyHash()));
+        $this->assertSame(0, $chainB->getBalanceForLockHash(self::$bob->publicKeyHash()));
+        $this->assertTrue($chainB->isBlockInvalid($f2->hash()));
+        $this->assertGreaterThanOrEqual(Node::BAN_THRESHOLD, $serverPeer->getBanScore());
+    }
+
+    // ---------------------------------------------- M6c fix 2: most-work wins
+
+    private function retargetParams(): ChainParams
+    {
+        return new ChainParams(
+            networkId: 'regtest',
+            powLimitBits: 0x207FFFFF,
+            targetSpacing: 600,
+            retargetInterval: 2,
+            genesisBits: 0x207FFFFF,
+            coinbaseMaturity: 2,
+        );
+    }
+
+    public function testShorterChainWithMoreWorkWins(): void
+    {
+        $params = $this->retargetParams();
+
+        // Long, easy chain: on-schedule timestamps keep bits at genesis.
+        $long = $this->genesisChainWith($params);
+        for ($i = 1; $i <= 4; $i++) {
+            $this->mineNext($long, self::$alice, $this->genesisTs + 600 * $i);
+        }
+        $this->assertSame(4, $long->getHeight());
+
+        // Short, hard chain: fast timestamps retarget to harder bits at
+        // height 2, so it outweighs the longer chain with fewer blocks.
+        $short = $this->genesisChainWith($params);
+        $this->assertSame($long->getBlock(0)?->hash(), $short->getBlock(0)?->hash(), 'identical genesis');
+        $this->mineNext($short, self::$bob, $this->genesisTs + 10);
+        $shortH2 = $this->mineNext($short, self::$bob, $this->genesisTs + 20);
+        $shortH3 = $this->mineNext($short, self::$bob, $this->genesisTs + 30);
+        $this->assertNotSame($params->getGenesisBits(), $shortH2->getHeader()->getBits(), 'retarget made it harder');
+
+        $this->assertGreaterThan(
+            0,
+            ProofOfWork::compareWork($short->getCumulativeWork(), $long->getCumulativeWork()),
+            'short chain carries more cumulative work',
+        );
+
+        $long->acceptBlock($short->getBlock(1) ?? throw new \RuntimeException('missing'));
+        $this->assertSame(4, $long->getHeight(), 'first short block alone does not outweigh');
+        $long->acceptBlock($shortH2);
+        $this->assertSame(2, $long->getHeight(), 'switched once cumulative work passed');
+        $long->acceptBlock($shortH3);
+        $this->assertSame(3, $long->getHeight());
+        $this->assertSame($shortH3->hash(), $long->getTipHash());
+        $this->assertSame(150 * ChainParams::COIN, $long->getBalanceForLockHash(self::$bob->publicKeyHash()));
+    }
+
+    public function testNodeSyncsOntoShorterHeavierChain(): void
+    {
+        $params = $this->retargetParams();
+        $long = $this->genesisChainWith($params);
+        for ($i = 1; $i <= 4; $i++) {
+            $this->mineNext($long, self::$alice, $this->genesisTs + 600 * $i);
+        }
+        $short = $this->genesisChainWith($params);
+        $this->mineNext($short, self::$bob, $this->genesisTs + 10);
+        $this->mineNext($short, self::$bob, $this->genesisTs + 20);
+        $shortTip = $this->mineNext($short, self::$bob, $this->genesisTs + 30);
+
+        $nodeLong = $this->makeNode($long);
+        $nodeShort = $this->makeNode($short);
+        $nodeLong->connectToPeer($nodeShort->getAddress());
+
+        $this->pumpUntil(
+            static function () use ($long, $shortTip): bool {
+                return $long->getHeight() === 3 && $long->getTipHash() === $shortTip->hash();
+            },
+            static function () use ($nodeLong, $nodeShort): void {
+                $nodeLong->poll(5);
+                $nodeShort->poll(5);
+            },
+            'long node switching to shorter heavier chain',
+        );
+        $this->assertSame(150 * ChainParams::COIN, $long->getBalanceForLockHash(self::$bob->publicKeyHash()));
+        $this->assertSame(50 * ChainParams::COIN, $long->getBalanceForLockHash(self::$alice->publicKeyHash()));
+    }
+
+    public function testBlockWorkKnownVectors(): void
+    {
+        $mk = static fn (int $bits): BlockHeader => new BlockHeader(
+            1,
+            str_repeat("\x00", 32),
+            str_repeat("\x00", 32),
+            str_repeat("\x00", 32),
+            0,
+            $bits,
+            0,
+        );
+        $this->assertSame('2', ProofOfWork::blockWork($mk(0x207FFFFF)));
+        $this->assertSame('4295032833', ProofOfWork::blockWork($mk(0x1D00FFFF)), 'Bitcoin genesis work');
+        $this->assertSame('512', ProofOfWork::blockWork($mk(0x1F7FFFFF)));
+        $this->assertSame('4295032835', ProofOfWork::addWork('4295032833', '2'));
+        $this->assertGreaterThan(0, ProofOfWork::compareWork('1000', '999'));
+        $this->assertSame(0, ProofOfWork::compareWork('0042', '42'));
+    }
+
+    // ------------------------------------------------------- M6c: tx relay
+
+    public function testTxRelayAndMiningAcrossNodes(): void
+    {
+        $coin = ChainParams::COIN;
+        $chainA = $this->genesisChain();
+        $chainB = $this->genesisChain();
+        // Identical height-1 blocks on both (genesis matures at height 2).
+        $this->mineNext($chainA, self::$alice, $this->genesisTs + 600);
+        $this->mineNext($chainB, self::$alice, $this->genesisTs + 600);
+
+        $nodeA = $this->makeNode($chainA, true);
+        $nodeB = $this->makeNode($chainB, true);
+        $outbound = $nodeB->connectToPeer($nodeA->getAddress());
+        $this->pumpUntil(
+            static function () use ($outbound, $nodeA): bool {
+                if (!$outbound->isHandshakeComplete()) {
+                    return false;
+                }
+                foreach ($nodeA->getServer()->getPeers() as $peer) {
+                    if ($peer->isHandshakeComplete()) {
+                        return true;
+                    }
+                }
+                return false;
+            },
+            static function () use ($nodeA, $nodeB): void {
+                $nodeA->poll(5);
+                $nodeB->poll(5);
+            },
+            'handshake between mempool nodes',
+        );
+
+        $genesisTx = $chainA->getBlock(0)?->getTransaction(0) ?? throw new \RuntimeException('missing genesis');
+        $fee = 100_000;
+        $tx = $this->spendTx(
+            new OutPoint($genesisTx->txid(), 0),
+            $genesisTx->getOutput(0),
+            self::$alice,
+            self::$bob,
+            50 * $coin - $fee,
+        );
+        $nodeB->submitTransaction($tx);
+
+        $mempoolA = $nodeA->getMempool() ?? throw new \RuntimeException('missing mempool');
+        $this->pumpUntil(
+            static fn (): bool => $mempoolA->has($tx->txid()),
+            static function () use ($nodeA, $nodeB): void {
+                $nodeA->poll(5);
+                $nodeB->poll(5);
+            },
+            'transaction relayed from B to A',
+        );
+
+        $mined = $nodeA->mineBlock(self::$alice, $this->genesisTs + 1200);
+        $minedTxids = array_map(
+            static fn (\BtcQuantumProof\Transaction\Transaction $t): string => $t->txid(),
+            $mined->getTransactions(),
+        );
+        $this->assertContains($tx->txid(), $minedTxids);
+        $this->assertSame(50 * $coin + $fee, $mined->getTransaction(0)->getOutput(0)->getAmount());
+        $this->assertSame(0, $mempoolA->count(), 'confirmed tx leaves the mempool');
+
+        $this->pumpUntil(
+            static function () use ($chainB, $mined): bool {
+                return $chainB->getHeight() === 2 && $chainB->getTipHash() === $mined->hash();
+            },
+            static function () use ($nodeA, $nodeB): void {
+                $nodeA->poll(5);
+                $nodeB->poll(5);
+            },
+            'node B syncing the mined block',
+        );
+        $mempoolB = $nodeB->getMempool() ?? throw new \RuntimeException('missing mempool');
+        $this->assertSame(0, $mempoolB->count());
+        $this->assertSame(50 * $coin - $fee, $chainB->getBalanceForLockHash(self::$bob->publicKeyHash()));
+        $this->assertSame(100 * $coin + $fee, $chainA->getBalanceForLockHash(self::$alice->publicKeyHash()));
+    }
+
+    public function testInvalidTxFromPeerIsPenalized(): void
+    {
+        $coin = ChainParams::COIN;
+        $chainB = $this->genesisChain();
+        $this->mineNext($chainB, self::$alice, $this->genesisTs + 600);
+        $this->mineNext($chainB, self::$alice, $this->genesisTs + 1200);
+        $nodeB = $this->makeNode($chainB, true);
+
+        $genesisTx = $chainB->getBlock(0)?->getTransaction(0) ?? throw new \RuntimeException('missing genesis');
+        // Properly signed spend with Alice's key, then tamper the witness
+        // signature so verification fails: transaction structure is valid but
+        // the signature does not match the public key, triggering
+        // MempoolReject::invalid → peer penalisation + disconnect.
+        $badTx = $this->spendTx(
+            new OutPoint($genesisTx->txid(), 0),
+            $genesisTx->getOutput(0),
+            self::$alice,
+            self::$bob,
+            50 * $coin - 100_000,
+        );
+        $witness = $badTx->getWitness(0);
+        \assert($witness !== null, 'tx should have a witness');
+        $sig = $witness->getSignature();
+        // Flip the first byte of the signature to make it invalid.
+        $tamperedSig = "\x01" . substr($sig, 1);
+        $badTx->setWitness(0, new Witness($witness->getPublicKeyRaw(), $tamperedSig, $witness->getAlgorithm()));
+
+        [$client, $serverPeer] = $this->manualHandshake($nodeB, 2);
+        $client->sendMessage('tx', \BtcQuantumProof\Serializer\TransactionSerializer::serialize($badTx));
+
+        $this->pumpUntil(
+            static fn (): bool => !\in_array($serverPeer, $nodeB->getServer()->getPeers(), true),
+            static function () use ($nodeB, $client): void {
+                $nodeB->poll(5);
+                try {
+                    $client->readAvailable(0);
+                } catch (ProtocolException) {
+                }
+            },
+            'node disconnecting invalid-tx sender',
+        );
+        $this->assertGreaterThanOrEqual(Node::BAN_THRESHOLD, $serverPeer->getBanScore());
+        $mempool = $nodeB->getMempool() ?? throw new \RuntimeException('missing mempool');
+        $this->assertSame(0, $mempool->count());
     }
 }

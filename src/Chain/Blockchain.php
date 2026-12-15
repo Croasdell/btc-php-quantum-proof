@@ -45,6 +45,26 @@ final class Blockchain
     private BlockValidator $validator;
     private Signer $signer;
 
+    /** Max side-branch blocks retained while awaiting a work lead. */
+    private const MAX_SIDE_BLOCKS = 2000;
+
+    /** @var array<int, string> height => cumulative work (decimal string) */
+    private array $chainWorkByHeight = [];
+    /**
+     * Validated-or-not candidate blocks on branches that have not (yet)
+     * beaten the best chain's cumulative work: hash => block. Memory
+     * only, bounded by MAX_SIDE_BLOCKS; never persisted until connected.
+     *
+     * @var array<string, Block>
+     */
+    private array $sideBlocks = [];
+    /** @var array<string, string> side-block hash => branch cumulative work */
+    private array $sideWork = [];
+    /** @var array<string, true> hashes that failed validation (incl. descendants) */
+    private array $invalidBlocks = [];
+    /** @var Block[] blocks disconnected by the latest successful fork switch */
+    private array $lastDisconnectedBlocks = [];
+
     public function __construct(
         private readonly ChainParams $params,
         SignatureProvider $provider,
@@ -177,6 +197,11 @@ final class Blockchain
         $this->blocks[] = $block;
         $this->heightByHash[$block->hash()] = $height;
         $this->undos[$height] = $undo;
+        $parentWork = $height === 0 ? '0' : $this->chainWorkByHeight[$height - 1];
+        $this->chainWorkByHeight[$height] = ProofOfWork::addWork(
+            $parentWork,
+            ProofOfWork::blockWork($header),
+        );
         $this->store->saveBlock($height, $block, $undo);
     }
 
@@ -191,26 +216,211 @@ final class Blockchain
      */
     public function acceptBlock(Block $block): int
     {
+        $this->lastDisconnectedBlocks = [];
         $hash = $block->hash();
         if (isset($this->heightByHash[$hash])) {
             return $this->heightByHash[$hash];
         }
+        if (isset($this->sideBlocks[$hash])) {
+            return $this->getHeight();
+        }
         $prevHash = $block->getHeader()->getPrevHash();
+        if (isset($this->invalidBlocks[$hash]) || isset($this->invalidBlocks[$prevHash])) {
+            // Never retry a block (or a descendant of one) that failed
+            // validation before; remember this one as invalid too.
+            $this->invalidBlocks[$hash] = true;
+            unset($this->sideBlocks[$hash], $this->sideWork[$hash]);
+            throw new InvalidBlockException('Block is marked invalid (it or an ancestor failed validation)');
+        }
 
         if ($prevHash === $this->getTipHash()) {
-            $this->connectBlock($block);
+            try {
+                $this->connectBlock($block);
+            } catch (InvalidBlockException $e) {
+                $this->invalidBlocks[$hash] = true;
+                throw $e;
+            }
             return $this->getHeight();
         }
 
-        $forkHeight = $this->heightByHash[$prevHash] ?? null;
-        if ($forkHeight === null) {
+        // Resolve the parent branch's cumulative work: best chain, a
+        // stored side branch, or genesis (zero prevhash).
+        $parentWork = $this->resolveBranchWork($prevHash);
+        if ($parentWork === null) {
             throw new InvalidBlockException('Orphan block: parent not in chain');
         }
-        while ($this->getHeight() > $forkHeight) {
-            $this->disconnectTip();
+        $candidateWork = ProofOfWork::addWork($parentWork, ProofOfWork::blockWork($block->getHeader()));
+
+        if (ProofOfWork::compareWork($candidateWork, $this->getCumulativeWork()) <= 0) {
+            // Not more work than our best chain: retain as a side-branch
+            // candidate (bounded, memory-only) instead of switching.
+            // Ties keep the current chain (first-seen wins).
+            $this->storeSideBlock($block, $candidateWork);
+            return $this->getHeight();
         }
-        $this->connectBlock($block);
+
+        // The candidate branch now has more cumulative work. Collect the
+        // branch blocks (through any side-stored ancestors) down to the
+        // fork point on our best chain.
+        $branch = [$block];
+        $cursor = $prevHash;
+        $forkHeight = -1;
+        while (true) {
+            if (isset($this->heightByHash[$cursor])) {
+                $forkHeight = $this->heightByHash[$cursor];
+                break;
+            }
+            if ($cursor === str_repeat("\x00", 32)) {
+                $forkHeight = -1;
+                break;
+            }
+            $ancestor = $this->sideBlocks[$cursor] ?? null;
+            if ($ancestor === null) {
+                throw new InvalidBlockException('Orphan block: parent not in chain');
+            }
+            array_unshift($branch, $ancestor);
+            $cursor = $ancestor->getHeader()->getPrevHash();
+        }
+
+        // Snapshot our blocks above the fork so a failed switch can be
+        // rolled back onto the original best chain exactly.
+        $saved = [];
+        for ($h = $forkHeight + 1; $h <= $this->getHeight(); $h++) {
+            $saved[] = $this->blocks[$h];
+        }
+
+        $current = null;
+        try {
+            while ($this->getHeight() > $forkHeight) {
+                $this->lastDisconnectedBlocks[] = $this->disconnectTip();
+            }
+            foreach ($branch as $current) {
+                $this->connectBlock($current);
+            }
+        } catch (InvalidBlockException $e) {
+            $this->invalidBlocks[$current->hash()] = true;
+            unset($this->sideBlocks[$current->hash()], $this->sideWork[$current->hash()]);
+            // Roll back: drop any connected branch prefix, reconnect the
+            // original best-chain blocks from the snapshot.
+            while ($this->getHeight() > $forkHeight) {
+                $this->disconnectTip();
+            }
+            foreach ($saved as $savedBlock) {
+                $this->connectBlock($savedBlock);
+            }
+            $this->lastDisconnectedBlocks = [];
+            $this->pruneSideBlocks();
+            throw $e;
+        }
+
+        $this->lastDisconnectedBlocks = array_reverse($this->lastDisconnectedBlocks);
+        $this->pruneSideBlocks();
         return $this->getHeight();
+    }
+
+    /** Cumulative proof-of-work of the best chain (decimal string; '0' when empty). */
+    public function getCumulativeWork(): string
+    {
+        if ($this->chainWorkByHeight === []) {
+            return '0';
+        }
+        return $this->chainWorkByHeight[$this->getHeight()];
+    }
+
+    /** Cumulative work at a best-chain height, or null outside it. */
+    public function getWorkAtHeight(int $height): ?string
+    {
+        return $this->chainWorkByHeight[$height] ?? null;
+    }
+
+    /** True when $hash is a retained side-branch candidate block. */
+    public function hasSideBlock(string $hash): bool
+    {
+        return isset($this->sideBlocks[$hash]);
+    }
+
+    public function getSideBlock(string $hash): ?Block
+    {
+        return $this->sideBlocks[$hash] ?? null;
+    }
+
+    /** True when the block is known at all (best chain or side branch). */
+    public function knowsBlock(string $hash): bool
+    {
+        return isset($this->heightByHash[$hash]) || isset($this->sideBlocks[$hash]);
+    }
+
+    /** Remember $hash as invalid; it and its descendants are never retried. */
+    public function markBlockInvalid(string $hash): void
+    {
+        $this->invalidBlocks[$hash] = true;
+        unset($this->sideBlocks[$hash], $this->sideWork[$hash]);
+    }
+
+    public function isBlockInvalid(string $hash): bool
+    {
+        return isset($this->invalidBlocks[$hash]);
+    }
+
+    /**
+     * Blocks disconnected from the best chain by the most recent
+     * successful fork switch in acceptBlock(), ascending by height.
+     * Empty after a rolled-back switch or a plain tip extension.
+     *
+     * @return Block[]
+     */
+    public function getLastDisconnectedBlocks(): array
+    {
+        return $this->lastDisconnectedBlocks;
+    }
+
+    /** Branch cumulative work for a parent hash: best chain, side branch, or genesis. */
+    private function resolveBranchWork(string $hash): ?string
+    {
+        if (isset($this->heightByHash[$hash])) {
+            return $this->chainWorkByHeight[$this->heightByHash[$hash]] ?? '0';
+        }
+        if (isset($this->sideWork[$hash])) {
+            return $this->sideWork[$hash];
+        }
+        if ($hash === str_repeat("\x00", 32)) {
+            return '0';
+        }
+        return null;
+    }
+
+    private function storeSideBlock(Block $block, string $branchWork): void
+    {
+        $hash = $block->hash();
+        if (!isset($this->sideBlocks[$hash]) && \count($this->sideBlocks) >= self::MAX_SIDE_BLOCKS) {
+            $oldest = array_key_first($this->sideBlocks);
+            unset($this->sideBlocks[$oldest], $this->sideWork[$oldest]);
+        }
+        $this->sideBlocks[$hash] = $block;
+        $this->sideWork[$hash] = $branchWork;
+    }
+
+    /**
+     * Drop side entries that are now on the best chain, invalid, or
+     * whose ancestry no longer resolves to the best chain / a retained
+     * side block (e.g. after a reorg disconnected their fork point).
+     */
+    private function pruneSideBlocks(): void
+    {
+        $changed = true;
+        while ($changed) {
+            $changed = false;
+            foreach (array_keys($this->sideBlocks) as $hash) {
+                $prevHash = $this->sideBlocks[$hash]->getHeader()->getPrevHash();
+                $resolves = isset($this->heightByHash[$prevHash])
+                    || isset($this->sideWork[$prevHash])
+                    || $prevHash === str_repeat("\x00", 32);
+                if (isset($this->heightByHash[$hash]) || isset($this->invalidBlocks[$hash]) || !$resolves) {
+                    unset($this->sideBlocks[$hash], $this->sideWork[$hash]);
+                    $changed = true;
+                }
+            }
+        }
     }
 
     /** Disconnect the tip block, rolling the UTXO set back via its undo record. */
@@ -230,7 +440,7 @@ final class Blockchain
             $this->utxoSet->add($entry['outPoint'], $entry['utxo']);
         }
 
-        unset($this->blocks[$height], $this->heightByHash[$block->hash()], $this->undos[$height]);
+        unset($this->blocks[$height], $this->heightByHash[$block->hash()], $this->undos[$height], $this->chainWorkByHeight[$height]);
         $this->blocks = array_values($this->blocks);
         $this->store->deleteBlock($height);
         return $block;

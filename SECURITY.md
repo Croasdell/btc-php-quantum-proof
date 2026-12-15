@@ -42,13 +42,13 @@ arithmetic (PHP has no GMP here), and hashing orchestration. These are
 covered by tests, including known-answer vectors and byte-identical PEM
 reconstruction checks — but they have not had an external audit either.
 
-## Networking (M6a: wire protocol and handshake; M6b: block sync)
+## Networking (M6a: wire protocol and handshake; M6b: block sync; M6c: mempool, relay, mining, most-work selection)
 
 Peers are unauthenticated plaintext TCP connections — like Bitcoin,
 identity comes from the work and signatures inside messages, never from
 the connection. M6a implements framing and handshaking; M6b adds
-headers-first block sync on top. Transaction relay and the mempool
-arrive with M6c.
+headers-first block sync on top; M6c adds the mempool, transaction
+relay, local mining, and cumulative-work chain selection.
 
 Protections in these layers:
 
@@ -83,23 +83,54 @@ Protections in these layers:
   oversized `inv`/`getdata`/`headers` messages rejected by the codec
   before allocation. Inbound application messages are rate-limited
   per peer (50/sec → +100 disconnect).
+- **Most-work chain selection with fork rollback.** The best chain is
+  the branch with the most cumulative work (not the most blocks);
+  losing branches are held only in a bounded in-memory side pool
+  (2,000 blocks) and never persisted until they win. If a fork block
+  fails UTXO-level validation after the current tip was disconnected
+  to switch branches, the original chain is restored from a snapshot
+  (identical tip and UTXO set — tested) and the failing block plus
+  its descendants are marked permanently invalid, so a peer cannot
+  force a node off its valid chain with a heavier-but-invalid branch.
+- **Mempool admission is full validation, not a cursory check.**
+  Relayed transactions must resolve every input against the chain
+  UTXO set or pooled parents, respect coinbase maturity at the next
+  height, carry valid signatures for the outputs they spend, contain
+  no double spends (within the transaction or against the pool), and
+  satisfy the money cap and outputs ≤ inputs. A minimum fee rate
+  applies, and the pool is byte-capped with lowest-fee-rate eviction.
+  After every best-chain change the pool is revalidated: confirmed
+  or conflicting entries drop out, and still-valid transactions from
+  disconnected blocks are re-admitted.
+- **Relay discipline and penalties.** Known transactions are never
+  re-requested or re-relayed. An invalid or conflicting transaction
+  from a peer earns the full +100 penalty and disconnects the sender;
+  fee-policy refusals are dropped silently (a low-fee transaction is
+  not misbehaviour worth a ban). Locally mined blocks pull pooled
+  transactions in fee-rate order within the block size/weight limits,
+  and the coinbase may claim at most subsidy + collected fees.
 
 Known networking limitations:
 
-- **No transaction relay yet.** Blocks sync between nodes (M6b), but
-  there is no mempool: peers cannot yet relay transactions, and
-  `Node` answers transaction `getdata` with `notfound` (M6c).
+- **Mempool scope is deliberately narrow.** There is no orphan-
+  transaction pool: a transaction whose parent is neither in the
+  chain UTXO set nor already pooled is refused (its parent must
+  arrive first). Fee/minimum-rate and size-cap policies are local
+  defaults, not consensus rules, so pools may differ between nodes
+  without affecting chain agreement. Mempool contents are not
+  persisted across restarts.
 - **Rate limiting is basic.** There is a per-peer message-rate limit
   and the caps above, but no per-message-type budgets, no persistent
   IP bans (ban scores live in memory for the process lifetime), and
   `ping` is answered below the rate limiter.
-- **A valid-but-UTXO-invalid fork block can disconnect our tip before
-  failing.** Structural failures (merkle/bits/PoW/size/timestamps)
-  are rejected before any chain state changes, but `acceptBlock`
-  disconnects the current branch via undo before UTXO-level checks
-  run, mirroring the local chain semantics. The sender is banned and
-  the disconnected branch can be re-fetched; no funds are created or
-  lost — the UTXO set stays consistent throughout.
+- **Fork-switch failure handling (fixed in M6c).** Previously a
+  structurally valid but UTXO-invalid fork block could disconnect
+  the current tip before failing, leaving the node to re-fetch its
+  own branch. `acceptBlock` now snapshots the disconnected branch
+  and, on any validation failure during the switch, reconnects the
+  original blocks (restoring the exact tip and UTXO set) and marks
+  the bad block and its descendants invalid. The sender is still
+  penalised; no funds were ever created or lost in either design.
 - **Plaintext, unauthenticated transport.** Anyone who can reach the
   port can connect and handshake; there is no TLS or peer identity.
   This matches Bitcoin's model (content is self-validating) but means
@@ -107,11 +138,11 @@ Known networking limitations:
 
 ## Known limitations
 
-- **No mempool, wallet, or RPC yet.** Nodes sync blocks from peers
-  (M6b), but there is no mempool or transaction relay (M6c), no RPC or
-  wallet interface, and no encrypted key storage. Keys exist as PEM
-  strings in process memory; treat any machine running key-signing
-  code as trusted.
+- **No wallet or RPC yet.** Nodes sync blocks, relay transactions,
+  and can mine locally (M6b/M6c), but there is no wallet or RPC
+  interface and no encrypted key storage. Keys exist as PEM strings
+  in process memory; treat any machine running key-signing code as
+  trusted.
 - **Mining is only practical at regtest difficulty.** `ProofOfWork::mine`
   increments the nonce in PHP. Regtest targets succeed in a few tries;
   mainnet-style difficulty would need an optimised miner before any real

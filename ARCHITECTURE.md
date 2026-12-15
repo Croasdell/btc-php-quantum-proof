@@ -19,7 +19,8 @@ Code lives under `src/` in PSR-4 namespaces mirroring the layering:
 | Block | `BtcQuantumProof\Block` | 112-byte header, merkle roots, coinbase construction |
 | Chain | `BtcQuantumProof\Chain` | Params, proof-of-work, block validation, UTXO set, `Blockchain`, persistence stores |
 | Network | `BtcQuantumProof\Network` | Wire framing, handshake, headers-first block sync (`Node`), orphan pool |
-| Demo | `BtcQuantumProof\RegtestRunner`, `bin/regtest.php` | Local regtest end-to-end demo |
+| Mempool | `BtcQuantumProof\Mempool` | Transaction pool: full admission validation, conflict tracking, fee-rate eviction, refresh after chain changes |
+| Demo | `BtcQuantumProof\RegtestRunner`, `bin/regtest.php`, `bin/regtest-net.php` | Local regtest demos (single-node and multi-node) |
 
 All files use `declare(strict_types=1)`. The only runtime dependency is
 PHP 8.3+ with the system OpenSSL 4.x CLI; PHPUnit and PHPStan are
@@ -121,6 +122,23 @@ UTXOs and created outpoint keys). `acceptBlock()` handles forks by
 disconnecting tips via undo data until the fork point, then connecting
 the new branch — best-chain reorganisation without replaying history.
 
+**Chain selection is by cumulative work, not block count** (M6c).
+Each header's work (`ProofOfWork::blockWork`, Bitcoin's
+`(2^256 − 1 − target) / (target + 1) + 1`, computed exactly on decimal
+strings) accumulates along a branch, and only a branch whose total
+work exceeds the best chain's displaces it — a shorter chain with
+more work wins over a longer lighter one. Branches that have not yet
+won are kept in a bounded in-memory side pool (2,000 blocks,
+unvalidated-then-validated exactly like best-chain blocks, never
+persisted until connected). If a fork block fails UTXO-level
+validation *after* the current tip has been disconnected to make
+room, the switch is rolled back: the original blocks are reconnected
+from a snapshot (restoring tip and UTXO set exactly), and the failing
+block plus any descendants are marked permanently invalid. The
+sender is still penalised by the sync layer, but an attacker cannot
+profitably force a node off a valid chain — this is covered by tests
+at both the `Blockchain` and `Node` levels.
+
 Supply follows Bitcoin's schedule by default, all as `ChainParams`
 values: 50-coin initial subsidy, halving every 210,000 blocks, 21M cap.
 There is no premine: the genesis coinbase follows the same schedule and
@@ -203,8 +221,8 @@ matches Bitcoin-style locators — newest-first, exponential step-back):
   before storing — and connect automatically once their parent does.
 - **Announcements:** `inv`/`getdata`/`notfound` carry block hashes;
   `Node::announceBlock()` announces locally mined (and relayed) blocks
-  to established peers. Transaction entries exist in the format but
-  are served from M6c's mempool later.
+  to established peers. Transaction entries (`inv`/`getdata`/`tx`)
+  are handled by the M6c mempool layer below.
 - **Penalties & rate limits:** invalid headers/blocks and codec junk
   +100 (disconnect), unsolicited blocks +20 and dropped unvalidated,
   `notfound` for advertised blocks +10, and inbound application
@@ -212,12 +230,57 @@ matches Bitcoin-style locators — newest-first, exponential step-back):
   `getdata` entry counts and >2,000-header messages are rejected by
   the codec before allocation.
 
+## Mempool, transaction relay, and mining (M6c)
+
+`src/Mempool/Mempool` is a validating transaction pool, and `Node`
+relays transactions between peers with the Bitcoin-style
+`inv`/`getdata`/`tx` messages (transaction entries in the same
+`SyncMessages` inventory format as blocks):
+
+- **Full admission validation.** Every candidate transaction is
+  checked exactly as block connection would check it: inputs resolve
+  against the chain UTXO set or outputs of pooled transactions
+  (children may follow parents), coinbase outputs must be mature at
+  the next height, every signature must verify, no input may be
+  double-spent within the transaction or against the pool, amounts
+  are capped at `MAX_MONEY`, outputs may not exceed inputs, and
+  coinbase-shaped transactions are refused. Rejections carry a
+  category (`invalid`, `conflict`, `fee`, `known`) via
+  `MempoolReject`.
+- **Policy:** a minimum fee rate (default 1 smallest unit per
+  serialized byte) and a byte cap (default 1,000,000 bytes ≈ 180
+  ML-DSA-65 spends) with lowest-fee-rate-first eviction (compared by
+  cross-multiplication, no floats).
+- **Relay discipline.** A newly admitted transaction is announced to
+  established peers; known transactions are never re-requested or
+  re-relayed. An `invalid` or `conflict` transaction from a peer is
+  charged the full +100 ban penalty and disconnects the sender;
+  fee-policy refusals are dropped silently.
+- **Refresh after every best-chain change.** `Node` calls
+  `Mempool::refresh()` with any just-disconnected blocks: pooled
+  transactions are revalidated against the new UTXO set (confirmed,
+  conflicting or invalidated ones drop out), then still-valid
+  non-coinbase transactions from disconnected blocks are re-admitted,
+  so a reorg does not lose spendable transactions.
+- **Mining.** `Node::mineBlock()` greedily pulls pooled transactions
+  in fee-rate order (dependencies first, within the block
+  size/weight limits), builds the coinbase for subsidy + collected
+  fees, mines, connects, refreshes the pool, and announces the block.
+
 ## Regtest demo
 
 `RegtestRunner` + `bin/regtest.php` create two ML-DSA-65 wallets, mine a
 genesis block plus 101 blocks to Alice, spend the matured genesis
 coinbase to Bob at height 100, print balances (Alice 5050 coins,
 Bob 50), and persist the chain under a data directory.
+
+`bin/regtest-net.php [base-data-dir]` runs three fully connected
+nodes on `127.0.0.1` (ephemeral ports, separate `node1/2/3` data
+folders): node 1 mines two blocks and the others sync, Alice's spend
+of the matured genesis coinbase (demo maturity shortened to 2) is
+submitted to node 3, relayed to every mempool, and mined by node 1
+with the fee going to its coinbase; final heights, tips, cumulative
+work and QBTC balances are printed per node.
 
 ## Development tooling
 
@@ -234,7 +297,6 @@ Bob 50), and persist the chain under a data directory.
 
 M6 adds peer-to-peer networking in three sub-steps: M6a wire protocol
 and handshake (done, above), M6b block sync (done, above), and M6c
-mempool and transaction relay with the multi-node
-`bin/regtest-net.php` demo. Until M6c lands, nodes sync blocks but
-transactions are not relayed: see `SECURITY.md` for the full list of
-known limitations.
+mempool, transaction relay, mining, and most-work chain selection
+(done, above), with the multi-node `bin/regtest-net.php` demo. See
+`SECURITY.md` for the full list of known limitations.

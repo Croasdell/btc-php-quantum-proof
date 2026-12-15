@@ -209,6 +209,141 @@ final class ProofOfWork
         return $result;
     }
 
+    /**
+     * Work represented by one header, as a decimal string (Bitcoin's
+     * GetBlockWork: floor((2^256 - 1 - target) / (target + 1)) + 1).
+     * Decimal strings are used for cumulative work so comparisons stay
+     * exact for arbitrarily long chains without GMP/bcmath.
+     */
+    public static function blockWork(BlockHeader $header): string
+    {
+        $target = self::bitsToTarget($header->getBits());
+        // Denominator (target + 1) and numerator (2^256 - 1 - target),
+        // both widened to 33 bytes so target+1 cannot overflow.
+        $denominator = self::addOne33(self::widen33($target));
+        $numerator = self::widen33(self::subFromMax32($target));
+        $quotient = self::divMod33($numerator, $denominator);
+        return self::addWork(self::bytesToDecimal($quotient), '1');
+    }
+
+    /** Add two non-negative decimal strings. */
+    public static function addWork(string $a, string $b): string
+    {
+        $i = \strlen($a) - 1;
+        $j = \strlen($b) - 1;
+        $carry = 0;
+        $result = '';
+        while ($i >= 0 || $j >= 0 || $carry > 0) {
+            $sum = $carry
+                + ($i >= 0 ? (int) $a[$i] : 0)
+                + ($j >= 0 ? (int) $b[$j] : 0);
+            $result = (string) ($sum % 10) . $result;
+            $carry = intdiv($sum, 10);
+            $i--;
+            $j--;
+        }
+        return $result === '' ? '0' : $result;
+    }
+
+    /** Compare two non-negative decimal strings: -1, 0 or 1. */
+    public static function compareWork(string $a, string $b): int
+    {
+        $a = ltrim($a, '0');
+        $b = ltrim($b, '0');
+        $a = $a === '' ? '0' : $a;
+        $b = $b === '' ? '0' : $b;
+        $byLength = \strlen($a) <=> \strlen($b);
+        return $byLength !== 0 ? $byLength : (strcmp($a, $b) <=> 0);
+    }
+
+    /** Convert a big-endian byte string to a decimal string via divSmall. */
+    private static function bytesToDecimal(string $bytes): string
+    {
+        $bytes = ltrim($bytes, "\x00");
+        if ($bytes === '') {
+            return '0';
+        }
+        $digits = '';
+        while ($bytes !== '' && $bytes !== "\x00") {
+            [$bytes, $remainder] = self::divSmall($bytes, 10);
+            $digits = (string) $remainder . $digits;
+            $bytes = ltrim($bytes, "\x00");
+        }
+        return $digits === '' ? '0' : $digits;
+    }
+
+    private static function widen33(string $bytes32): string
+    {
+        return "\x00" . self::normalize32($bytes32);
+    }
+
+    /** (2^256 - 1) - $target32, as 32-byte big-endian. */
+    private static function subFromMax32(string $target): string
+    {
+        // Bitwise NOT of each byte equals (2^256 - 1) - target for 32 bytes.
+        return ~$target;
+    }
+
+    private static function addOne33(string $bytes33): string
+    {
+        $carry = 1;
+        for ($i = 32; $i >= 0 && $carry > 0; $i--) {
+            $sum = ord($bytes33[$i]) + $carry;
+            $bytes33[$i] = chr($sum % 256);
+            $carry = intdiv($sum, 256);
+        }
+        return $bytes33;
+    }
+
+    /**
+     * Binary long division of 33-byte big-endian values; returns the
+     * 33-byte quotient. 257 shift/subtract steps over byte arrays.
+     */
+    private static function divMod33(string $numerator, string $denominator): string
+    {
+        $quotient = str_repeat("\x00", 33);
+        $remainder = str_repeat("\x00", 33);
+        for ($bit = 256; $bit >= 0; $bit--) {
+            // remainder = (remainder << 1) | next numerator bit
+            $carry = self::getBit33($numerator, $bit);
+            for ($i = 32; $i >= 0; $i--) {
+                $byte = ord($remainder[$i]);
+                $remainder[$i] = chr((($byte << 1) | $carry) & 0xFF);
+                $carry = $byte >> 7;
+            }
+            if (strcmp($remainder, $denominator) >= 0) {
+                $remainder = self::sub33($remainder, $denominator);
+                $qByte = 32 - intdiv($bit, 8);
+                $quotient[$qByte] = chr(ord($quotient[$qByte]) | (1 << ($bit % 8)));
+            }
+        }
+        return $quotient;
+    }
+
+    /** $a - $b for 33-byte big-endian strings with $a >= $b. */
+    private static function sub33(string $a, string $b): string
+    {
+        $result = $a;
+        $borrow = 0;
+        for ($i = 32; $i >= 0; $i--) {
+            $diff = ord($a[$i]) - ord($b[$i]) - $borrow;
+            if ($diff < 0) {
+                $diff += 256;
+                $borrow = 1;
+            } else {
+                $borrow = 0;
+            }
+            $result[$i] = chr($diff);
+        }
+        return $result;
+    }
+
+    private static function getBit33(string $bytes33, int $bit): int
+    {
+        $index = 32 - intdiv($bit, 8);
+        return (ord($bytes33[$index]) >> ($bit % 8)) & 1;
+    }
+
     private static function intToBytes(int $value): string
     {
         $bytes = '';

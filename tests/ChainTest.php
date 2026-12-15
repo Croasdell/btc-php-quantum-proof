@@ -436,9 +436,13 @@ class ChainTest extends TestCase
             $this->genesisTs + 600,
             $params
         );
-        $this->assertSame(1, $chain->acceptBlock($b1));
-        // ...rolling back A2 and A1 restores the genesis UTXO to Alice.
-        $this->assertSame(50 * $coin, $this->balanceOf($chain, self::$alice));
+        // Chain selection is by cumulative work, not height: at equal
+        // difficulty B1 does not displace the height-2 A branch — it is
+        // retained as a side-branch candidate instead.
+        $this->assertSame(2, $chain->acceptBlock($b1));
+        $this->assertSame($a2->hashHex(), $chain->getTip()->hashHex());
+        $this->assertTrue($chain->hasSideBlock($b1->hash()));
+        $this->assertSame(100 * $coin, $this->balanceOf($chain, self::$alice));
         $this->assertSame(50 * $coin, $this->balanceOf($chain, self::$bob));
 
         // B2 pays Bob and spends genesis back to Alice.
@@ -454,9 +458,24 @@ class ChainTest extends TestCase
             $params
         );
         $this->assertSame(2, $chain->acceptBlock($b2));
-        $this->assertSame($b2->hashHex(), $chain->getTip()->hashHex());
+        $this->assertSame($a2->hashHex(), $chain->getTip()->hashHex(), 'equal work keeps the current chain');
+
+        // B3 tips the branch over: more cumulative work wins, rolling
+        // back A2/A1 via undo (the genesis UTXO becomes Alice's again
+        // through B2's spend to herself).
+        $b3 = $this->buildMinedBlock(
+            $b2->hash(),
+            [$genesis->getHeader(), $b1->getHeader(), $b2->getHeader()],
+            3,
+            [$this->coinbaseFor(self::$bob, 50 * $coin, 3)],
+            $this->genesisTs + 1800,
+            $params
+        );
+        $this->assertSame(3, $chain->acceptBlock($b3));
+        $this->assertSame($b3->hashHex(), $chain->getTip()->hashHex());
         $this->assertSame(50 * $coin, $this->balanceOf($chain, self::$alice)); // spend output to herself
-        $this->assertSame(100 * $coin, $this->balanceOf($chain, self::$bob));  // B1 + B2 coinbases
+        $this->assertSame(150 * $coin, $this->balanceOf($chain, self::$bob));  // B1 + B2 + B3 coinbases
+        $this->assertFalse($chain->hasSideBlock($b2->hash()), 'winning branch blocks leave the side store');
 
         // A block with an unknown parent is an orphan, not a reorg.
         $orphan = Block::create(
@@ -471,7 +490,7 @@ class ChainTest extends TestCase
         } catch (InvalidBlockException $e) {
             $this->assertStringContainsString('Orphan', $e->getMessage());
         }
-        $this->assertSame(2, $chain->getHeight());
+        $this->assertSame(3, $chain->getHeight());
     }
 
     public function testPersistenceSurvivesRestart(): void

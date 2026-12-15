@@ -11,6 +11,15 @@ use BtcQuantumProof\Chain\BlockValidator;
 use BtcQuantumProof\Chain\Blockchain;
 use BtcQuantumProof\Chain\ChainParams;
 use BtcQuantumProof\Chain\ProofOfWork;
+use BtcQuantumProof\Crypto\Key;
+use BtcQuantumProof\Crypto\SignatureProvider;
+use BtcQuantumProof\Mempool\Mempool;
+use BtcQuantumProof\Mempool\MempoolReject;
+use BtcQuantumProof\Serializer\TransactionSerializer;
+use BtcQuantumProof\Transaction\OutPoint;
+use BtcQuantumProof\Transaction\Output;
+use BtcQuantumProof\Transaction\Transaction;
+use BtcQuantumProof\Address\PQAddress;
 use Closure;
 use Throwable;
 
@@ -55,17 +64,21 @@ final class Node
     private readonly ChainParams $params;
     private readonly BlockValidator $validator;
     private readonly OrphanPool $orphans;
+    private readonly ?Mempool $mempool;
 
     public function __construct(
         private readonly Blockchain $chain,
         private readonly NetworkServer $server,
         ?Closure $clock = null,
         ?OrphanPool $orphans = null,
+        ?SignatureProvider $provider = null,
+        ?Mempool $mempool = null,
     ) {
         $this->clockFn = $clock ?? static fn (): int => time();
         $this->params = $this->chain->getParams();
         $this->validator = new BlockValidator($this->params, $this->clockFn);
         $this->orphans = $orphans ?? new OrphanPool();
+        $this->mempool = $mempool ?? ($provider !== null ? new Mempool($chain, $provider) : null);
         $this->server->setBestHeight($this->chain->getHeight());
     }
 
@@ -100,6 +113,136 @@ final class Node
     public function getOrphanPool(): OrphanPool
     {
         return $this->orphans;
+    }
+
+    /** The mempool, when one was configured (provider or explicit instance). */
+    public function getMempool(): ?Mempool
+    {
+        return $this->mempool;
+    }
+
+    /**
+     * Reconcile the mempool after the best chain changed outside the
+     * sync path (e.g. a locally mined/connected block). Sync-driven
+     * changes call this internally with the disconnected blocks.
+     *
+     * @param Block[] $disconnectedBlocks
+     */
+    public function onChainChanged(array $disconnectedBlocks = []): void
+    {
+        $this->mempool?->refresh($disconnectedBlocks);
+    }
+
+    /**
+     * Admit a locally created transaction to the mempool and relay its
+     * announcement to all established peers.
+     *
+     * @throws MempoolReject when the transaction is not admissible
+     */
+    public function submitTransaction(Transaction $tx): void
+    {
+        if ($this->mempool === null) {
+            throw new \RuntimeException('No mempool configured on this node');
+        }
+        $this->mempool->add($tx);
+        if ($this->mempool->has($tx->txid())) {
+            $this->relayTxInv($tx, null);
+        }
+    }
+
+    /**
+     * Mine one block on top of the tip: pooled transactions are pulled
+     * in fee-rate order (dependencies first), bounded by the block
+     * size/weight limits, and the coinbase collects subsidy + fees.
+     * The block is connected, the mempool refreshed, and the block
+     * announced to peers.
+     */
+    public function mineBlock(Key $minerKey, int $timestamp): Block
+    {
+        if ($this->mempool === null) {
+            throw new \RuntimeException('No mempool configured on this node');
+        }
+        $nextHeight = $this->chain->getHeight() + 1;
+        $requiredBits = ProofOfWork::nextRequiredBits($nextHeight, $this->chain->getHeaders(), $this->params);
+
+        /** @var array<string, Output> outpoint key => output, spendable now */
+        $available = [];
+        foreach ($this->chain->getUtxoSet()->all() as $key => $utxo) {
+            $available[$key] = $utxo->getOutput();
+        }
+
+        $minerAddress = PQAddress::fromPublicKeyRaw(
+            $minerKey->getPublicKeyRaw(),
+            PQAddress::VERSION_MAINNET,
+            $minerKey->getNetworkId(),
+        );
+        $makeCoinbase = static fn (int $amount): Transaction => Block::coinbaseTx(
+            Output::payToAddress($amount, $minerAddress),
+            $nextHeight,
+        );
+
+        /** @var Transaction[] $selected */
+        $selected = [];
+        $fees = 0;
+        $remaining = [];
+        foreach ($this->mempool->getTransactionsByFeeRate() as $tx) {
+            $remaining[$tx->txid()] = $tx;
+        }
+
+        // Greedy passes in fee-rate order: a transaction joins when all
+        // its inputs are available (chain UTXOs not yet spent by a
+        // selected tx, or outputs of already-selected txs) and the
+        // block stays within size/weight limits.
+        $progress = true;
+        while ($progress && $remaining !== []) {
+            $progress = false;
+            foreach ($remaining as $txid => $tx) {
+                $spendable = true;
+                foreach ($tx->getInputs() as $input) {
+                    if (!isset($available[$input->getOutPoint()->key()])) {
+                        $spendable = false;
+                        break;
+                    }
+                }
+                if (!$spendable) {
+                    continue;
+                }
+                $trial = Block::create(
+                    $this->chain->getTipHash(),
+                    [$makeCoinbase(0), ...$selected, $tx],
+                    $timestamp,
+                    $requiredBits,
+                );
+                if ($this->validator->serializedSize($trial) > $this->params->getMaxBlockSize()
+                    || $this->validator->blockWeight($trial) > $this->params->getMaxBlockWeight()
+                ) {
+                    continue;
+                }
+                $selected[] = $tx;
+                $fees += $this->mempool->getFee($txid) ?? 0;
+                unset($remaining[$txid]);
+                foreach ($tx->getInputs() as $input) {
+                    unset($available[$input->getOutPoint()->key()]);
+                }
+                foreach ($tx->getOutputs() as $vout => $output) {
+                    $available[(new OutPoint($tx->txid(), $vout))->key()] = $output;
+                }
+                $progress = true;
+            }
+        }
+
+        $coinbaseAmount = $this->params->subsidyAtHeight($nextHeight) + $fees;
+        $block = Block::create(
+            $this->chain->getTipHash(),
+            [$makeCoinbase($coinbaseAmount), ...$selected],
+            $timestamp,
+            $requiredBits,
+        );
+        $mined = ProofOfWork::mine($block);
+        $this->chain->connectBlock($mined);
+        $this->mempool->refresh();
+        $this->announceBlock($mined);
+        return $mined;
     }
 
     /** Manually connect to one peer ("host:port") and start its handshake. */
@@ -232,9 +375,10 @@ final class Node
                 'getheaders' => $this->handleGetHeaders($state, $payload),
                 'headers' => $this->handleHeaders($state, $payload),
                 'block' => $this->handleBlock($state, $payload),
+                'tx' => $this->handleTxMessage($state, $payload),
                 default => throw new ProtocolException("Unexpected command '{$command}' after handshake"),
             };
-        } catch (ProtocolException | InvalidBlockException) {
+        } catch (ProtocolException | InvalidBlockException | \InvalidArgumentException) {
             // Codec junk, invalid headers, invalid blocks: full penalty.
             $this->penalize($state->peer, self::PENALTY_INVALID);
         }
@@ -254,14 +398,21 @@ final class Node
         $entries = SyncMessages::decodeEntries($payload);
         $toRequest = [];
         foreach ($entries as $entry) {
-            if ($entry['type'] !== SyncMessages::TYPE_BLOCK) {
+            $hash = $entry['hash'];
+            if (isset($state->unavailable[$hash]) || $this->isInFlightAnywhere($hash)) {
                 continue;
             }
-            $hash = $entry['hash'];
-            if ($this->chain->getBlockByHash($hash) !== null
+            if ($entry['type'] === SyncMessages::TYPE_TX) {
+                // Request only transactions we do not already know.
+                if ($this->mempool === null || $this->mempool->has($hash)) {
+                    continue;
+                }
+                $toRequest[] = $entry;
+                continue;
+            }
+            if ($this->chain->knowsBlock($hash)
+                || $this->chain->isBlockInvalid($hash)
                 || $this->orphans->has($hash)
-                || isset($state->unavailable[$hash])
-                || $this->isInFlightAnywhere($hash)
             ) {
                 continue;
             }
@@ -280,9 +431,16 @@ final class Node
         $entries = SyncMessages::decodeEntries($payload);
         $notfound = [];
         foreach ($entries as $entry) {
-            $block = $entry['type'] === SyncMessages::TYPE_BLOCK
-                ? $this->chain->getBlockByHash($entry['hash'])
-                : null;
+            if ($entry['type'] === SyncMessages::TYPE_TX) {
+                $tx = $this->mempool?->get($entry['hash']);
+                if ($tx === null) {
+                    $notfound[] = $entry;
+                    continue;
+                }
+                $state->peer->sendMessage('tx', TransactionSerializer::serialize($tx));
+                continue;
+            }
+            $block = $this->chain->getBlockByHash($entry['hash']);
             if ($block === null) {
                 $notfound[] = $entry;
                 continue;
@@ -312,6 +470,58 @@ final class Node
      * Answer a locator: headers after our fork point with the locator,
      * up to the per-message cap and stopping before the stop hash.
      */
+    /**
+     * A relayed transaction: admit it through full mempool validation
+     * and relay the announcement onwards (never re-relaying what we
+     * already know). Invalid or conflicting transactions are charged
+     * the full penalty; fee-policy refusals are dropped silently.
+     */
+    private function handleTxMessage(PeerSyncState $state, string $payload): void
+    {
+        if ($this->mempool === null) {
+            throw new ProtocolException('Transaction relay to a node without a mempool');
+        }
+        try {
+            $tx = TransactionSerializer::deserialize($payload);
+        } catch (Throwable $e) {
+            throw new ProtocolException('Malformed tx payload: ' . $e->getMessage(), 0, $e);
+        }
+        unset($state->inFlight[$tx->txid()]);
+        if ($this->mempool->has($tx->txid())) {
+            return; // already known: never re-relay
+        }
+        try {
+            $this->mempool->add($tx);
+        } catch (MempoolReject $e) {
+            if ($e->category === MempoolReject::CATEGORY_INVALID
+                || $e->category === MempoolReject::CATEGORY_CONFLICT
+            ) {
+                $this->penalize($state->peer, self::PENALTY_INVALID);
+            }
+            return;
+        }
+        if ($this->mempool->has($tx->txid())) {
+            $this->relayTxInv($tx, $state->peer);
+        }
+    }
+
+    /** Announce a newly admitted transaction to established peers. */
+    private function relayTxInv(Transaction $tx, ?PeerConnection $exceptPeer): void
+    {
+        $payload = SyncMessages::encodeEntries([['type' => SyncMessages::TYPE_TX, 'hash' => $tx->txid()]]);
+        foreach ($this->states as $state) {
+            $peer = $state->peer;
+            if ($peer === $exceptPeer || $peer->isClosed() || !$peer->isHandshakeComplete()) {
+                continue;
+            }
+            try {
+                $peer->sendMessage('inv', $payload);
+            } catch (Throwable) {
+                $this->disconnectPeer($peer);
+            }
+        }
+    }
+
     private function handleGetHeaders(PeerSyncState $state, string $payload): void
     {
         $decoded = SyncMessages::decodeGetHeaders($payload);
@@ -434,7 +644,12 @@ final class Node
         }
 
         $hash = $block->hash();
-        if ($this->chain->getBlockByHash($hash) !== null || $this->orphans->has($hash)) {
+        if ($this->chain->isBlockInvalid($hash)) {
+            $state->removePendingHeader($hash);
+            unset($state->inFlight[$hash]);
+            return; // known-invalid: drop silently, never retry
+        }
+        if ($this->chain->knowsBlock($hash) || $this->orphans->has($hash)) {
             $state->removePendingHeader($hash);
             unset($state->inFlight[$hash]);
             return; // duplicate: harmless, no penalty
@@ -468,11 +683,15 @@ final class Node
     {
         $header = $block->getHeader();
         $prevHash = $header->getPrevHash();
-        $parentHeight = $prevHash === str_repeat("\x00", 32)
-            ? -1
-            : $this->chain->getHeightOfHash($prevHash);
+        $isGenesis = $prevHash === str_repeat("\x00", 32);
+        $parentHeight = $isGenesis ? -1 : $this->chain->getHeightOfHash($prevHash);
+        // Parent may be a retained side-branch block (work-based chain
+        // selection): acceptBlock resolves branch work through it.
+        // ($parentHeight === null already implies !isGenesis: the
+        // ternary above maps the genesis case to -1, never null.)
+        $parentIsSide = $parentHeight === null && $this->chain->hasSideBlock($prevHash);
 
-        if ($parentHeight === null) {
+        if ($parentHeight === null && !$parentIsSide) {
             if (!ProofOfWork::isValid($header)) {
                 throw new InvalidBlockException('Orphan block fails proof-of-work');
             }
@@ -480,20 +699,37 @@ final class Node
             return;
         }
 
-        // Structural validation first: on a fork, acceptBlock disconnects
-        // tips via undo before connecting, so reject merkle/bits/PoW/size
-        // failures here, before any chain state is touched.
-        $previousHeaders = $parentHeight >= 0
-            ? \array_slice($this->chain->getHeaders(), 0, $parentHeight + 1)
-            : [];
-        $this->validator->validate($block, $previousHeaders, $parentHeight + 1);
-
-        $this->chain->acceptBlock($block);
+        try {
+            if ($parentHeight !== null) {
+                // Structural validation first: on a fork, acceptBlock
+                // disconnects tips via undo before connecting, so reject
+                // merkle/bits/PoW/size failures here, before any chain
+                // state is touched. (For a side-branch parent acceptBlock
+                // validates as it connects — and rolls the original best
+                // chain back if the switch fails. See Blockchain.)
+                $previousHeaders = $parentHeight >= 0
+                    ? \array_slice($this->chain->getHeaders(), 0, $parentHeight + 1)
+                    : [];
+                $this->validator->validate($block, $previousHeaders, $parentHeight + 1);
+            }
+            $this->chain->acceptBlock($block);
+        } catch (InvalidBlockException $e) {
+            // Remember the failure for good (plus pooled descendants that
+            // can now never connect), then let the router ban the sender.
+            $this->chain->markBlockInvalid($block->hash());
+            $this->purgeOrphanDescendants($block->hash());
+            throw $e;
+        }
 
         $hash = $block->hash();
         $this->orphans->remove($hash);
         $state?->removePendingHeader($hash);
-        $this->announceBlock($block, $from);
+        $this->afterBestChainChanged();
+        if ($this->chain->getBlockByHash($hash) !== null) {
+            // Only relay blocks that actually joined the best chain;
+            // side-branch candidates stay local until they win.
+            $this->announceBlock($block, $from);
+        }
 
         while (($child = $this->orphans->findByParent($hash)) !== null) {
             $childHash = $child->hash();
@@ -507,6 +743,27 @@ final class Node
             if ($source->isClosed()) {
                 break;
             }
+        }
+    }
+
+    /**
+     * The best chain just changed through sync: reconcile the mempool
+     * (drop confirmed/conflicting, re-admit still-valid transactions
+     * from blocks this switch disconnected).
+     */
+    private function afterBestChainChanged(): void
+    {
+        $this->mempool?->refresh($this->chain->getLastDisconnectedBlocks());
+    }
+
+    /** Drop pooled orphans descending from a block that can never connect. */
+    private function purgeOrphanDescendants(string $invalidHash): void
+    {
+        while (($child = $this->orphans->findByParent($invalidHash)) !== null) {
+            $childHash = $child->hash();
+            $this->orphans->remove($childHash);
+            $this->chain->markBlockInvalid($childHash);
+            $this->purgeOrphanDescendants($childHash);
         }
     }
 
@@ -532,8 +789,10 @@ final class Node
             $this->requestMissingBodies($state);
         }
 
-        if ($state->peerHeight > $this->chain->getHeight()
-            && $state->pendingHeaders === []
+        // Ask every established peer for headers once (flags suppress
+        // repeats): chain selection is by cumulative work, so a peer at
+        // a lower height may still carry the heavier chain.
+        if ($state->pendingHeaders === []
             && $state->inFlight === []
             && !$state->headersRequested
             && $state->syncDoneForHeight !== $state->peerHeight
@@ -562,7 +821,8 @@ final class Node
         $entries = [];
         foreach ($state->pendingHeaders as $header) {
             $hash = $header->hash();
-            if ($this->chain->getBlockByHash($hash) !== null
+            if ($this->chain->knowsBlock($hash)
+                || $this->chain->isBlockInvalid($hash)
                 || $this->orphans->has($hash)
                 || isset($state->inFlight[$hash])
                 || isset($state->unavailable[$hash])
