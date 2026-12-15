@@ -46,6 +46,10 @@ Real sizes for planning (later milestones):
 - PHP 8.3+
 - Composer
 - OpenSSL 4.x CLI (`openssl genpkey` / `pkeyutl` with ML-DSA and SLH-DSA)
+- For the node daemon: the `pcntl` and `posix` extensions are
+  recommended (clean Ctrl+C shutdown; without them the daemon warns
+  and falls back), and `pdo_sqlite` is preferred for chain storage
+  (a JSON file fallback is built in)
 
 ## Quick start
 
@@ -108,7 +112,8 @@ height, tip, cumulative work and QBTC balances.
 ## Run your own node & wallet
 
 ```bash
-php bin/node.php --config=config/node.example.ini   # long-running node daemon
+cp config/node.example.ini node.ini   # then edit network/datadir/mining
+php bin/node.php --config=node.ini    # long-running node daemon
 ```
 
 `bin/node.php` is a daemon with a config file (network, data dir,
@@ -244,8 +249,14 @@ key from your password, mode 0600); private keys are never printed.
   every network's genesis subsidy is locked to an unspendable hash
   (no premine) and coinbase maturity is **100 on mainnet, testnet and
   regtest alike** (the regtest-net *demo* alone shortens it to 2;
-  locked in by test). Mainnet stays unlaunched. See `RUNNING.md` for
-  running a node 24/7 on a Linux server.
+  locked in by test). Mainnet stays unlaunched. Verified live
+  end-to-end on regtest (daemon mining past a difficulty retarget,
+  a wallet payment relayed, mined and reflected in the recipient's
+  balance, clean Ctrl+C shutdown); the smoke test caught and fixed
+  two bugs — mining workers retrying a fixed nonce chunk, and
+  wallet broadcasts lost when the wallet disconnected right after
+  sending — both regression-tested. See `RUNNING.md` for running
+  a node 24/7 on a Linux server.
 
 This project studied the (Unlicense) `bitcoin-php` library for structure and
 ideas only; all code here is written fresh.
