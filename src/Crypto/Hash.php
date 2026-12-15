@@ -32,11 +32,11 @@ class Hash
     }
 
     /**
-     * Hash a public key PEM blob to a fixed 32-byte address payload.
-     * Uses SHA-256(SHA3-256(publicKeyPem)).
+     * Hash raw public key bytes to a fixed 32-byte address payload.
+     * Uses SHA-256(SHA3-256(rawPublicKey)).
      */
-    public static function publicKeyHash(string $publicKeyPem): string
+    public static function publicKeyHash(string $rawPublicKey): string
     {
-        return self::sha256(self::sha3_256($publicKeyPem));
+        return self::sha256(self::sha3_256($rawPublicKey));
     }
 }

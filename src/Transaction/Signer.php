@@ -80,7 +80,7 @@ final class Signer
         }
 
         $signature = $key->sign($this->sighash($tx, $index, $prevOutput), $this->provider);
-        $tx->setWitness($index, new Witness($key->getPublicKeyPem(), $signature, $key->getAlgorithm()));
+        $tx->setWitness($index, new Witness($key->getPublicKeyRaw(), $signature, $key->getAlgorithm()));
     }
 
     /**
@@ -99,10 +99,16 @@ final class Signer
             return false;
         }
 
+        try {
+            $publicKeyPem = $this->provider->publicKeyPemFromRaw($witness->getPublicKeyRaw(), $witness->getAlgorithm());
+        } catch (\Throwable) {
+            return false; // malformed raw key for the claimed algorithm
+        }
+
         return Key::verify(
             $this->sighash($tx, $index, $prevOutput),
             $witness->getSignature(),
-            $witness->getPublicKeyPem(),
+            $publicKeyPem,
             $witness->getAlgorithm(),
             $this->networkId,
             $this->provider

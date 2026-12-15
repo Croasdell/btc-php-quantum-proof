@@ -35,6 +35,12 @@ interface SignatureProvider
      */
     public function verify(string $message, string $signature, string $publicKeyPem, string $algorithm): bool;
 
+    /** Extract raw public key bytes from a PEM public key. */
+    public function extractRawPublicKey(string $publicKeyPem, string $algorithm): string;
+
+    /** Rebuild a PEM public key from raw public key bytes. */
+    public function publicKeyPemFromRaw(string $rawPublicKey, string $algorithm): string;
+
     public function publicKeyLength(string $algorithm): int;
     public function privateKeyLength(string $algorithm): int;
     public function signatureLength(string $algorithm): int;

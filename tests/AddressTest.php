@@ -8,6 +8,7 @@ use BtcQuantumProof\Address\PQAddress;
 use BtcQuantumProof\Chain\Network;
 use BtcQuantumProof\Crypto\Hash;
 use BtcQuantumProof\Crypto\OpenSSLSignatureProvider;
+use BtcQuantumProof\Crypto\PublicKeyEncoding;
 use BtcQuantumProof\Crypto\SignatureProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -23,7 +24,7 @@ class AddressTest extends TestCase
     public function testAddressFromPublicKey(): void
     {
         $keys = $this->provider->generateKeyPair(SignatureProvider::ALGO_ML_DSA_65);
-        $address = PQAddress::fromPublicKey($keys['publicKey'], PQAddress::VERSION_MAINNET, Network::mainnet()->getId());
+        $address = PQAddress::fromPublicKeyRaw(PublicKeyEncoding::pemToRaw($keys['publicKey'], SignatureProvider::ALGO_ML_DSA_65), PQAddress::VERSION_MAINNET, Network::mainnet()->getId());
 
         $this->assertIsString($address->toString());
         $this->assertGreaterThan(20, strlen($address->toString()));
@@ -36,7 +37,7 @@ class AddressTest extends TestCase
     public function testAddressFromString(): void
     {
         $keys = $this->provider->generateKeyPair(SignatureProvider::ALGO_ML_DSA_65);
-        $address = PQAddress::fromPublicKey($keys['publicKey'], PQAddress::VERSION_MAINNET, Network::mainnet()->getId());
+        $address = PQAddress::fromPublicKeyRaw(PublicKeyEncoding::pemToRaw($keys['publicKey'], SignatureProvider::ALGO_ML_DSA_65), PQAddress::VERSION_MAINNET, Network::mainnet()->getId());
         $string = $address->toString();
 
         $parsed = PQAddress::fromString($string, PQAddress::VERSION_MAINNET);
@@ -48,8 +49,8 @@ class AddressTest extends TestCase
     public function testAddressIsSameForSameKey(): void
     {
         $keys = $this->provider->generateKeyPair(SignatureProvider::ALGO_ML_DSA_65);
-        $addr1 = PQAddress::fromPublicKey($keys['publicKey'], PQAddress::VERSION_MAINNET, Network::mainnet()->getId());
-        $addr2 = PQAddress::fromPublicKey($keys['publicKey'], PQAddress::VERSION_MAINNET, Network::mainnet()->getId());
+        $addr1 = PQAddress::fromPublicKeyRaw(PublicKeyEncoding::pemToRaw($keys['publicKey'], SignatureProvider::ALGO_ML_DSA_65), PQAddress::VERSION_MAINNET, Network::mainnet()->getId());
+        $addr2 = PQAddress::fromPublicKeyRaw(PublicKeyEncoding::pemToRaw($keys['publicKey'], SignatureProvider::ALGO_ML_DSA_65), PQAddress::VERSION_MAINNET, Network::mainnet()->getId());
 
         $this->assertEquals($addr1->toString(), $addr2->toString());
     }
@@ -59,8 +60,8 @@ class AddressTest extends TestCase
         $keys1 = $this->provider->generateKeyPair(SignatureProvider::ALGO_ML_DSA_65);
         $keys2 = $this->provider->generateKeyPair(SignatureProvider::ALGO_ML_DSA_65);
 
-        $addr1 = PQAddress::fromPublicKey($keys1['publicKey'], PQAddress::VERSION_MAINNET, Network::mainnet()->getId());
-        $addr2 = PQAddress::fromPublicKey($keys2['publicKey'], PQAddress::VERSION_MAINNET, Network::mainnet()->getId());
+        $addr1 = PQAddress::fromPublicKeyRaw(PublicKeyEncoding::pemToRaw($keys1['publicKey'], SignatureProvider::ALGO_ML_DSA_65), PQAddress::VERSION_MAINNET, Network::mainnet()->getId());
+        $addr2 = PQAddress::fromPublicKeyRaw(PublicKeyEncoding::pemToRaw($keys2['publicKey'], SignatureProvider::ALGO_ML_DSA_65), PQAddress::VERSION_MAINNET, Network::mainnet()->getId());
 
         $this->assertNotEquals($addr1->toString(), $addr2->toString());
     }

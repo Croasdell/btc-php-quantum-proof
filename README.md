@@ -56,7 +56,17 @@ composer install
   witness section excluded from the txid (SegWit-style, no malleability); each
   input's sighash commits to the network ID, the whole base transaction, and
   the amount + lock of the output being spent.
-- M3 — Blocks & proof-of-work
+- M3 — Blocks & proof-of-work: done. Header (112 bytes) commits to both a
+  txid merkle root and a witness merkle root over full transactions, so
+  signatures cannot be swapped inside a mined block. Duplicate txids are
+  rejected (CVE-2012-2459 guard). Limits sized for PQ signatures:
+  max block size 2,000,000 bytes; max weight 4,000,000 where
+  weight = 3·baseBytes + totalBytes (witness bytes at ¼ rate) — roughly
+  370 ML-DSA-65 inputs per block by size. Witness public keys are stored
+  as raw bytes (1952 B ML-DSA-65 instead of ~2.7 KB PEM; PEM rebuilt only
+  for OpenSSL calls). Difficulty retargets every interval (clamped ×4/÷4,
+  capped at pow limit); timestamps must beat the median of the last 11
+  blocks and be at most 2 h in the future. Regtest difficulty is trivial.
 - M4 — Local single-node chain
 - M5 — Full test suite polish + docs
 

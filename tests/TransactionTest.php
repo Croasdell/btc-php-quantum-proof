@@ -58,7 +58,7 @@ class TransactionTest extends TestCase
      */
     private function fundingTx(Key $owner, int $amount = 100_000): array
     {
-        $address = PQAddress::fromPublicKey($owner->getPublicKeyPem());
+        $address = PQAddress::fromPublicKeyRaw($owner->getPublicKeyRaw());
         $tx = new Transaction(version: 1);
         $tx->addOutput(Output::payToAddress($amount, $address));
         return [$tx, $tx->getOutput(0)];
@@ -69,7 +69,7 @@ class TransactionTest extends TestCase
     {
         $tx = new Transaction(version: 1);
         $tx->addInput(new Input(OutPoint::fromTransaction($funding, 0)));
-        $addr = PQAddress::fromPublicKey($recipient->getPublicKeyPem());
+        $addr = PQAddress::fromPublicKeyRaw($recipient->getPublicKeyRaw());
         $tx->addOutput(Output::payToAddress($toAmount, $addr));
         return $tx;
     }
@@ -114,7 +114,7 @@ class TransactionTest extends TestCase
 
         // Even a hand-forged witness from Bob's key must not verify.
         $forgedSig = self::$bobMl->sign($this->signer->sighash($tx, 0, $prev), self::$provider);
-        $tx->setWitness(0, new Witness(self::$bobMl->getPublicKeyPem(), $forgedSig, self::$bobMl->getAlgorithm()));
+        $tx->setWitness(0, new Witness(self::$bobMl->getPublicKeyRaw(), $forgedSig, self::$bobMl->getAlgorithm()));
         $this->assertFalse($this->signer->verifyInput($tx, 0, $prev));
     }
 
@@ -157,7 +157,7 @@ class TransactionTest extends TestCase
     public function testSwappedWitnessFails(): void
     {
         // Funding tx with two outputs to Alice.
-        $addr = PQAddress::fromPublicKey(self::$aliceMl->getPublicKeyPem());
+        $addr = PQAddress::fromPublicKeyRaw(self::$aliceMl->getPublicKeyRaw());
         $funding = new Transaction(version: 1);
         $funding->addOutput(Output::payToAddress(100_000, $addr));
         $funding->addOutput(Output::payToAddress(200_000, $addr));
@@ -167,7 +167,7 @@ class TransactionTest extends TestCase
         $tx = new Transaction(version: 1);
         $tx->addInput(new Input(OutPoint::fromTransaction($funding, 0)));
         $tx->addInput(new Input(OutPoint::fromTransaction($funding, 1)));
-        $bobAddr = PQAddress::fromPublicKey(self::$bobMl->getPublicKeyPem());
+        $bobAddr = PQAddress::fromPublicKeyRaw(self::$bobMl->getPublicKeyRaw());
         $tx->addOutput(Output::payToAddress(250_000, $bobAddr));
 
         $this->signer->signInput($tx, 0, self::$aliceMl, $prev0);
@@ -197,7 +197,7 @@ class TransactionTest extends TestCase
         $w = $tx->getWitness(0);
         $badSig = $w->getSignature();
         $badSig[0] = $badSig[0] === "\x00" ? "\x01" : "\x00";
-        $tx->setWitness(0, new Witness($w->getPublicKeyPem(), $badSig, $w->getAlgorithm()));
+        $tx->setWitness(0, new Witness($w->getPublicKeyRaw(), $badSig, $w->getAlgorithm()));
         $this->assertSame($txidBefore, $tx->txid());
         $this->assertFalse($this->signer->verifyInput($tx, 0, $prev));
     }
@@ -235,7 +235,8 @@ class TransactionTest extends TestCase
         $w = $parsed->getWitness(0);
         $this->assertNotNull($w);
         $this->assertSame($tx->getWitness(0)->getSignature(), $w->getSignature());
-        $this->assertSame(self::$aliceMl->getPublicKeyPem(), $w->getPublicKeyPem());
+        $this->assertSame(self::$aliceMl->getPublicKeyRaw(), $w->getPublicKeyRaw());
+        $this->assertSame(1952, \strlen($w->getPublicKeyRaw())); // raw ML-DSA-65 key, not PEM
         $this->assertTrue($this->signer->verifyInput($parsed, 0, $prev));
     }
 

@@ -40,12 +40,12 @@ class PQAddress
     }
 
     /**
-     * Derive an address from a PQ public key PEM blob.
-     * Hash = SHA-256(SHA3-256(publicKeyPem)).
+     * Derive an address from raw PQ public key bytes.
+     * Hash = SHA-256(SHA3-256(rawPublicKey)).
      */
-    public static function fromPublicKey(string $publicKeyPem, int $version = self::VERSION_MAINNET, string $networkId = 'mainnet'): self
+    public static function fromPublicKeyRaw(string $rawPublicKey, int $version = self::VERSION_MAINNET, string $networkId = 'mainnet'): self
     {
-        $hash = Hash::publicKeyHash($publicKeyPem);
+        $hash = Hash::publicKeyHash($rawPublicKey);
         return new self($hash, $version, $networkId);
     }
 

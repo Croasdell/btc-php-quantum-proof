@@ -148,6 +148,16 @@ class OpenSSLSignatureProvider implements SignatureProvider
         }
     }
 
+    public function extractRawPublicKey(string $publicKeyPem, string $algorithm): string
+    {
+        return PublicKeyEncoding::pemToRaw($publicKeyPem, $algorithm);
+    }
+
+    public function publicKeyPemFromRaw(string $rawPublicKey, string $algorithm): string
+    {
+        return PublicKeyEncoding::rawToPem($rawPublicKey, $algorithm);
+    }
+
     public function publicKeyLength(string $algorithm): int
     {
         return $this->supportedAlgorithms[$algorithm]['publicKeyBytes'] ?? 0;

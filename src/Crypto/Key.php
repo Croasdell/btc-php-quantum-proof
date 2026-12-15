@@ -9,6 +9,7 @@ use RuntimeException;
 class Key
 {
     private string $publicKeyPem;
+    private string $publicKeyRaw;
     private ?string $privateKeyPem;
     private string $algorithm;
     private string $networkId;
@@ -26,6 +27,7 @@ class Key
         ?string $privateKeyPem = null
     ) {
         $this->publicKeyPem = $publicKeyPem;
+        $this->publicKeyRaw = PublicKeyEncoding::pemToRaw($publicKeyPem, $algorithm);
         $this->algorithm = $algorithm;
         $this->networkId = $networkId;
         $this->privateKeyPem = $privateKeyPem;
@@ -34,6 +36,12 @@ class Key
     public function getPublicKeyPem(): string
     {
         return $this->publicKeyPem;
+    }
+
+    /** Raw public key bytes (ML-DSA-65: 1952 bytes; SLH-DSA-128s: 32 bytes). */
+    public function getPublicKeyRaw(): string
+    {
+        return $this->publicKeyRaw;
     }
 
     public function getPrivateKeyPem(): ?string
@@ -58,11 +66,11 @@ class Key
 
     /**
      * Hash of the public key (fixed 32-byte address payload).
-     * Address = Base58Check(version || hash), where hash = SHA-256(SHA3-256(publicKeyPem)).
+     * Address = Base58Check(version || hash), where hash = SHA-256(SHA3-256(rawPublicKey)).
      */
     public function publicKeyHash(): string
     {
-        return Hash::publicKeyHash($this->publicKeyPem);
+        return Hash::publicKeyHash($this->publicKeyRaw);
     }
 
     /**

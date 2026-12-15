@@ -92,7 +92,7 @@ final class TransactionSerializer
                 $bytes .= "\x00"; // empty stack marker
                 continue;
             }
-            $bytes .= self::encodeBytes($witness->getPublicKeyPem());
+            $bytes .= self::encodeBytes($witness->getPublicKeyRaw());
             $bytes .= self::encodeBytes($witness->getSignature());
             $bytes .= self::encodeBytes($witness->getAlgorithm());
         }
@@ -104,6 +104,16 @@ final class TransactionSerializer
     public static function deserialize(string $bytes): Transaction
     {
         $offset = 0;
+        $tx = self::deserializeFrom($bytes, $offset);
+        if ($offset !== \strlen($bytes)) {
+            throw new RuntimeException('Trailing bytes after transaction');
+        }
+        return $tx;
+    }
+
+    /** Parse one transaction starting at $offset; advances $offset past it. */
+    public static function deserializeFrom(string $bytes, int &$offset): Transaction
+    {
         $version = self::readUint32($bytes, $offset);
 
         $withWitness = false;
@@ -150,9 +160,6 @@ final class TransactionSerializer
         }
 
         $locktime = self::readUint32($bytes, $offset);
-        if ($offset !== \strlen($bytes)) {
-            throw new RuntimeException('Trailing bytes after transaction');
-        }
 
         return new Transaction($version, $inputs, $outputs, $witnesses, $locktime);
     }

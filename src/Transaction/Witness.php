@@ -7,8 +7,12 @@ namespace BtcQuantumProof\Transaction;
 use BtcQuantumProof\Crypto\Hash;
 
 /**
- * The witness for one input: the spender's full PQ public key and
- * signature (both large), plus which algorithm produced them.
+ * The witness for one input: the spender's raw PQ public key bytes
+ * (ML-DSA-65: 1952 bytes; SLH-DSA-128s: 32 bytes), the signature,
+ * and which algorithm produced it.
+ *
+ * Raw bytes are stored rather than PEM to save ~750 bytes per input;
+ * the PEM (SPKI DER) is rebuilt only when calling OpenSSL to verify.
  *
  * Witnesses live in a separate section of the serialized transaction
  * and are excluded from the txid hash (SegWit-style), so tweaking a
@@ -17,18 +21,18 @@ use BtcQuantumProof\Crypto\Hash;
 final class Witness
 {
     public function __construct(
-        private readonly string $publicKeyPem,
+        private readonly string $publicKeyRaw,
         private readonly string $signature,
         private readonly string $algorithm,
     ) {
-        if ($this->publicKeyPem === '' || $this->signature === '' || $this->algorithm === '') {
+        if ($this->publicKeyRaw === '' || $this->signature === '' || $this->algorithm === '') {
             throw new \InvalidArgumentException('Witness fields must not be empty');
         }
     }
 
-    public function getPublicKeyPem(): string
+    public function getPublicKeyRaw(): string
     {
-        return $this->publicKeyPem;
+        return $this->publicKeyRaw;
     }
 
     public function getSignature(): string
@@ -44,6 +48,6 @@ final class Witness
     /** 32-byte hash of the witness public key — must match the spent output's lock. */
     public function publicKeyHash(): string
     {
-        return Hash::publicKeyHash($this->publicKeyPem);
+        return Hash::publicKeyHash($this->publicKeyRaw);
     }
 }
