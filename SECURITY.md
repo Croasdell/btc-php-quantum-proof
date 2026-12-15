@@ -42,12 +42,50 @@ arithmetic (PHP has no GMP here), and hashing orchestration. These are
 covered by tests, including known-answer vectors and byte-identical PEM
 reconstruction checks — but they have not had an external audit either.
 
+## Networking (M6a: wire protocol and handshake)
+
+Peers are unauthenticated plaintext TCP connections — like Bitcoin,
+identity comes from the work and signatures inside messages, never from
+the connection. M6a implements framing and handshaking only; block
+sync (M6b) and transaction relay (M6c) still land on top of it.
+
+Protections in this layer:
+
+- Per-network wire magic, double-SHA256 checksums, and a hard maximum
+  message size (a full maximum-weight block plus overhead). Bad magic,
+  bad checksums, invalid commands, and oversized length fields are
+  rejected from the header alone, before payloads are buffered.
+- Handshake checks: matching chain ID and protocol version, no
+  duplicate `version`, empty `verack`, and self-connection detection
+  via the version nonce. Slow handshakes time out.
+- Loopback bind by default (`127.0.0.1`); a public bind requires an
+  explicit flag. No DNS seeds, no hard-coded peers — outbound peers are
+  added manually as `host:port`.
+- Peer count cap, and ban score + disconnect for protocol violations
+  (garbage framing, oversized headers, handshake abuse).
+
+Known networking limitations:
+
+- **No sync or relay yet.** Peers can connect and handshake, but cannot
+  yet send blocks or transactions (M6b/M6c). Nothing received from a
+  peer is stored until the M3/M4 validation rules pass — that path does
+  not exist yet and must not be shortcut when it is added.
+- **Rate limiting is coarse.** Bounds today are message-size caps,
+  connection caps, handshake timeouts, and ban-on-protocol-error.
+  Per-peer rate limits for valid-but-flooding traffic (message rates,
+  repeated sync requests) arrive with the sync/relay layers.
+- **Plaintext, unauthenticated transport.** Anyone who can reach the
+  port can connect and handshake; there is no TLS or peer identity.
+  This matches Bitcoin's model (content is self-validating) but means
+  network metadata is exposed to anyone on the path.
+
 ## Known limitations
 
-- **Single node only.** There is no peer-to-peer networking (planned for
-  M6), no mempool, no block/transaction relay, no RPC or wallet
-  interface, and no encrypted key storage. Keys exist as PEM strings in
-  process memory; treat any machine running key-signing code as trusted.
+- **Single node only (for now).** Networking so far is the M6a wire
+  protocol and handshake — no block sync, mempool, or relay yet (M6b/M6c
+  in progress), no RPC or wallet interface, and no encrypted key
+  storage. Keys exist as PEM strings in process memory; treat any
+  machine running key-signing code as trusted.
 - **Mining is only practical at regtest difficulty.** `ProofOfWork::mine`
   increments the nonce in PHP. Regtest targets succeed in a few tries;
   mainnet-style difficulty would need an optimised miner before any real

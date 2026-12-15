@@ -142,6 +142,36 @@ connection path, which rebuilds the UTXO set **by replaying and
 revalidating every block, signatures included**. A restart can therefore
 never resurrect state that current rules would reject.
 
+## Peer-to-peer networking (M6a)
+
+`src/Network/` implements the wire layer on plain TCP sockets
+(`stream_socket_server`/`stream_socket_client`, non-blocking with
+`stream_select`). There are no DNS seeds and no hard-coded peers —
+outbound peers are added by hand as `host:port`.
+
+- **Framing** (`WireProtocol`): 4-byte network magic (different for
+  mainnet/testnet/regtest) + 12-byte command + uint32 length + 4-byte
+  checksum (first 4 bytes of double SHA-256 of the payload). Bad magic,
+  bad checksums, invalid commands, and oversized length fields are
+  rejected immediately. The maximum message size is
+  `MAX_BLOCK_WEIGHT + 1024` bytes on the wire — enough for a full
+  maximum-weight block plus framing overhead, and nothing bigger.
+- **Handshake** (`VersionMessage`, `PeerConnection`): `version`/`verack`
+  exchange (protocol version, chain ID, best height, random nonce).
+  Wrong chain, incompatible protocol, duplicate versions, payloads on
+  `verack`, or a matching nonce (self-connection) all drop the peer.
+  The handshake is a pumpable state machine (`beginHandshake` /
+  `pollHandshake`) so tests can interleave both sides in one process,
+  with a blocking `handshake()` loop for real peers. `ping` is answered
+  automatically with `pong`.
+- **Server** (`NetworkServer`): binds `127.0.0.1` by default; binding a
+  non-loopback address requires an explicit `allowPublicBind` flag.
+  Inbound peers are auto-handshaked with a timeout, the peer count is
+  capped, and any protocol violation scores the peer's address 100 ban
+  points and disconnects it. Framing/handshake validation is *not*
+  trust — block and transaction validation happen in later layers
+  (M6b/M6c) before anything from a peer is stored.
+
 ## Regtest demo
 
 `RegtestRunner` + `bin/regtest.php` create two ML-DSA-65 wallets, mine a
@@ -162,6 +192,9 @@ Bob 50), and persist the chain under a data directory.
 
 ## Roadmap
 
-M6 (not yet started) adds peer-to-peer networking so nodes can sync and
-relay blocks and transactions. Until then this is a single-node chain:
-see `SECURITY.md` for the full list of known limitations.
+M6 adds peer-to-peer networking in three sub-steps: M6a wire protocol
+and handshake (done, above), M6b block sync and relay, and M6c mempool
+and transaction relay with the multi-node `bin/regtest-net.php` demo.
+Until M6b/M6c land, peers can connect and handshake but cannot yet sync
+or relay chain data: see `SECURITY.md` for the full list of known
+limitations.

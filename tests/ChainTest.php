@@ -122,7 +122,11 @@ class ChainTest extends TestCase
         return ProofOfWork::mine($block, 1_000_000);
     }
 
-    /** Build and mine a block extending the chain tip (not connected). */
+    /**
+     * Build and mine a block extending the chain tip (not connected).
+     *
+     * @param Transaction[] $transactions
+     */
     private function tipBlock(Blockchain $chain, array $transactions, int $height): Block
     {
         return $this->buildMinedBlock(

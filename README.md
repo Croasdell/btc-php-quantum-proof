@@ -72,7 +72,7 @@ with:
 
 ## Static analysis
 
-PHPStan is configured at level 5 in `phpstan.neon` (over `src/`,
+PHPStan is configured at level 6 in `phpstan.neon` (over `src/`,
 `tests/`, and `bin/`). Install it once and run:
 
 ```bash
@@ -132,7 +132,17 @@ folder in the system temp directory). Use a fresh data directory per run.
   Bitcoin, no liability as far as UK law allows), plus `ARCHITECTURE.md`
   and `SECURITY.md` (including known limitations). The placeholder ticker
   `QBTC` lives in the single constant `ChainParams::COIN_TICKER`.
-- M6 — Peer-to-peer networking (planned, not yet started)
+- M6a — Wire protocol & handshake: done. Bitcoin-style framing
+  (per-network magic, command, length, double-SHA256 checksum) with a
+  maximum message size that fits a full 4,000,000-weight block plus
+  overhead and nothing bigger; `version`/`verack` handshake (protocol
+  version, chain ID, best height, anti-self-connect nonce) and
+  `ping`/`pong` over non-blocking TCP. Binds `127.0.0.1` by default
+  (public bind needs an explicit flag), no DNS seeds or hard-coded
+  peers — peers are added manually as `host:port`. Protocol violations
+  ban-score and disconnect the peer. PHPStan raised to level 6, clean.
+- M6b — Block sync & relay (next)
+- M6c — Mempool & transaction relay (planned)
 
 This project studied the (Unlicense) `bitcoin-php` library for structure and
 ideas only; all code here is written fresh.

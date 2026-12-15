@@ -104,6 +104,7 @@ class Base58
         return self::encode($payload . $checksum);
     }
 
+    /** @return array{version: int, data: string} */
     public static function decodeCheck(string $encoded, int $expectedVersion): array
     {
         $decoded = self::decode($encoded);

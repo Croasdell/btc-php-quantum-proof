@@ -30,6 +30,7 @@ class OpenSSLSignatureProvider implements SignatureProvider
     public const ML_DSA_65_SIGNATURE_BYTES = 3309;
     public const SLH_DSA_SHA2_128S_SIGNATURE_BYTES = 7856;
 
+    /** @var array<string, array{publicKeyBytes: int, privateKeyBytes: int, signatureBytes: int}> */
     private array $supportedAlgorithms = [
         self::ALGO_ML_DSA_65 => [
             'publicKeyBytes' => self::ML_DSA_65_PUBLIC_KEY_BYTES,
@@ -183,6 +184,8 @@ class OpenSSLSignatureProvider implements SignatureProvider
     /**
      * Execute a command via proc_open using argument array (no shell),
      * return stdout. Throws RuntimeException on non-zero exit.
+     *
+     * @param string[] $cmd
      */
     private function exec(array $cmd): string
     {
@@ -195,6 +198,8 @@ class OpenSSLSignatureProvider implements SignatureProvider
 
     /**
      * Execute a command without throwing on non-zero exit.
+     *
+     * @param string[] $cmd
      *
      * @return array{0: int, 1: string, 2: string} [exit code, stdout, stderr]
      */
