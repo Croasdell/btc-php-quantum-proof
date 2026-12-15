@@ -29,10 +29,11 @@ try {
 }
 
 $coin = ChainParams::COIN;
+$ticker = ChainParams::COIN_TICKER;
 \printf("Chain data:   %s\n", $summary['dataDir']);
 \printf("Tip height:   %d\n", $summary['height']);
 \printf("Tip hash:     %s\n", $summary['tipHash']);
 \printf("Alice (%s)\n", $summary['aliceAddress']);
-\printf("  balance:    %d coins (%d smallest units)\n", \intdiv($summary['aliceBalance'], $coin), $summary['aliceBalance']);
+\printf("  balance:    %d %s (%d smallest units)\n", \intdiv($summary['aliceBalance'], $coin), $ticker, $summary['aliceBalance']);
 \printf("Bob (%s)\n", $summary['bobAddress']);
-\printf("  balance:    %d coins (%d smallest units)\n", \intdiv($summary['bobBalance'], $coin), $summary['bobBalance']);
+\printf("  balance:    %d %s (%d smallest units)\n", \intdiv($summary['bobBalance'], $coin), $ticker, $summary['bobBalance']);

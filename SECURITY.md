@@ -1,0 +1,100 @@
+# Security notes and known limitations
+
+**This software is experimental and unaudited. Do not use it with real
+money.** See `DISCLAIMER.md` for the full legal statement. This document
+summarises the security design so reviewers know what is and is not
+protected, and lists known limitations honestly.
+
+## What is implemented
+
+- **Standardised post-quantum signatures.** ML-DSA-65 (FIPS 204) and
+  SLH-DSA-SHA2-128s (FIPS 205) via the system OpenSSL — no home-grown
+  signature primitives. Hashing is SHA-256/SHA3-256 (256-bit).
+- **Replay protection between networks.** Every signed message includes
+  the network ID, and the sighash commits to it too.
+- **Spending authorisation.** Each input's sighash commits to the whole
+  base transaction, input index, and the spent output's amount and lock,
+  so signatures cannot be transplanted across transactions, amounts, or
+  recipients. Verification also checks the witness public key hashes to
+  the spent output's lock.
+- **Witness integrity in blocks.** The header's witness merkle root
+  commits to full transactions, so PQ signatures/pubkeys inside a mined
+  block cannot be altered undetected.
+- **Ledger rules.** Double spends (within a block and against the UTXO
+  set), outputs exceeding inputs, amounts above the 21M money cap,
+  immature coinbase spends (100 blocks), and coinbase over-claims
+  (more than subsidy + fees) are all rejected. Duplicate txids in a
+  block are rejected (CVE-2012-2459 guard).
+- **Canonical encoding.** Non-canonical varints and trailing bytes are
+  rejected; DER public-key parsing rejects malformed structures.
+- **Private-key handling at the OpenSSL boundary.** Key material passed
+  to the `openssl` CLI goes through temp files with `0600` permissions,
+  deleted immediately after each call. OpenSSL is invoked with an
+  argument array (no shell), so key/message content cannot be interpreted
+  as shell syntax.
+- **Crash-safe persistence.** Each block and its undo record are written
+  in a single SQLite transaction. On load, the chain is replayed through
+  full validation (signatures included) before use.
+
+Hand-written code is limited to non-cryptographic mechanics: Base58Check,
+varints, SPKI DER encode/decode for public keys, compact-target byte
+arithmetic (PHP has no GMP here), and hashing orchestration. These are
+covered by tests, including known-answer vectors and byte-identical PEM
+reconstruction checks — but they have not had an external audit either.
+
+## Known limitations
+
+- **Single node only.** There is no peer-to-peer networking (planned for
+  M6), no mempool, no block/transaction relay, no RPC or wallet
+  interface, and no encrypted key storage. Keys exist as PEM strings in
+  process memory; treat any machine running key-signing code as trusted.
+- **Mining is only practical at regtest difficulty.** `ProofOfWork::mine`
+  increments the nonce in PHP. Regtest targets succeed in a few tries;
+  mainnet-style difficulty would need an optimised miner before any real
+  launch. Difficulty parameters in `ChainParams` are inherited from
+  Bitcoin's shape and will need deliberate tuning for real hardware.
+- **OpenSSL CLI dependency.** Signatures depend on a system OpenSSL 4.x
+  with ML-DSA/SLH-DSA support, invoked by spawning processes. Algorithm
+  naming and availability vary between OpenSSL versions
+  (`SLH-DSA-SHA2-128s` naming, for example, is OpenSSL-4-specific), and
+  process-spawn signing is far too slow for high-throughput use. The
+  `SignatureProvider` interface exists so a native library can replace
+  this later.
+- **Restart cost grows with chain length.** Loading replays and
+  re-verifies every block and signature. Correct, but O(chain size) in
+  OpenSSL process spawns; a long chain will be slow to load. The JSON
+  file fallback additionally rewrites the whole chain file per block.
+- **Large signatures limit throughput.** An ML-DSA-65 spend carries
+  ~5.3 KB of witness data; SLH-DSA spends ~7.9 KB. The 2 MB block size
+  therefore holds only a few hundred spends — roughly two orders of
+  magnitude fewer inputs per block than ECDSA Bitcoin.
+- **Clock trust.** Timestamp rules (median-of-11, ≤2h future) assume
+  nodes have broadly correct clocks, as in Bitcoin. A badly skewed node
+  clock can cause it to reject valid blocks or accept stale work.
+- **No checkpoints or header sync.** A joining node (once networking
+  exists) must validate from genesis. There are no checkpoints, compact
+  sync modes, or pruning.
+- **64-bit amount assumption.** Amounts are PHP ints; the money cap
+  (~2.1×10¹⁵ smallest units) fits comfortably in signed 64-bit, but this
+  code must never run on a 32-bit PHP build.
+- **Regtest address version.** The regtest/demo paths reuse the mainnet
+  address version byte with a `regtest` network ID (replay protection
+  comes from the network ID in signatures, not the address byte). A
+  dedicated regtest version byte may be added later; changing it would
+  be a consensus-visible change.
+- **Supply params are defaults, not physics.** The 21M cap, halving
+  schedule, and maturity are `ChainParams` values. Changing them changes
+  consensus rules and would split the network; they are defaults for a
+  chain that has not launched, not guarantees.
+- **No premine — by design, enforced only socially.** Genesis pays the
+  normal height-0 subsidy under the same rules as any block. Nothing in
+  code stops a future operator from proposing different genesis params;
+  the protection is that the code and params are public and reviewable
+  before launch.
+
+## Reporting a problem
+
+This is a local, pre-launch project with no public issue tracker yet.
+If you find a security problem, please tell Ian Croasdell (project
+owner) directly rather than posting exploit details publicly, so it can
+be fixed before any wider release.

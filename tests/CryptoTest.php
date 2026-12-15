@@ -25,8 +25,8 @@ class CryptoTest extends TestCase
 
         $this->assertArrayHasKey('publicKey', $keys);
         $this->assertArrayHasKey('privateKey', $keys);
-        $this->assertIsString($keys['publicKey']);
-        $this->assertIsString($keys['privateKey']);
+        $this->assertNotEmpty($keys['publicKey']);
+        $this->assertNotEmpty($keys['privateKey']);
         $this->assertStringContainsString('-----BEGIN PUBLIC KEY-----', $keys['publicKey']);
         $this->assertStringContainsString('-----BEGIN PRIVATE KEY-----', $keys['privateKey']);
     }
@@ -37,8 +37,8 @@ class CryptoTest extends TestCase
 
         $this->assertArrayHasKey('publicKey', $keys);
         $this->assertArrayHasKey('privateKey', $keys);
-        $this->assertIsString($keys['publicKey']);
-        $this->assertIsString($keys['privateKey']);
+        $this->assertNotEmpty($keys['publicKey']);
+        $this->assertNotEmpty($keys['privateKey']);
         $this->assertStringContainsString('-----BEGIN PUBLIC KEY-----', $keys['publicKey']);
         $this->assertStringContainsString('-----BEGIN PRIVATE KEY-----', $keys['privateKey']);
     }
@@ -50,7 +50,7 @@ class CryptoTest extends TestCase
 
         $signature = $this->provider->sign($message, $keys['privateKey'], SignatureProvider::ALGO_ML_DSA_65);
 
-        $this->assertIsString($signature);
+        $this->assertNotEmpty($signature);
         $this->assertGreaterThan(3000, strlen($signature)); // ML-DSA-65 sig ~3309 bytes
 
         $valid = $this->provider->verify($message, $signature, $keys['publicKey'], SignatureProvider::ALGO_ML_DSA_65);
@@ -73,7 +73,7 @@ class CryptoTest extends TestCase
 
         $signature = $this->provider->sign($message, $keys['privateKey'], SignatureProvider::ALGO_SLH_DSA_SHA2_128S);
 
-        $this->assertIsString($signature);
+        $this->assertNotEmpty($signature);
         $this->assertGreaterThan(7000, strlen($signature)); // SLH-DSA-128s sig ~7856 bytes
 
         $valid = $this->provider->verify($message, $signature, $keys['publicKey'], SignatureProvider::ALGO_SLH_DSA_SHA2_128S);

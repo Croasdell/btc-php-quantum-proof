@@ -262,7 +262,7 @@ final class Blockchain
                     throw new InvalidBlockException("Output amount {$amount} out of range");
                 }
                 $outputSum += $amount;
-                if ($outputSum > ChainParams::MAX_MONEY || $outputSum < 0) {
+                if ($outputSum > ChainParams::MAX_MONEY) {
                     throw new InvalidBlockException('Transaction output sum overflow');
                 }
             }

@@ -149,8 +149,7 @@ final class ProofOfWork
         // before genesis is assumed. (Bitcoin measures only N-1 gaps;
         // we fix that off-by-one for this new chain.)
         if ($firstIndex > 0) {
-            $startTimestamp = $previousHeaders[$firstIndex - 1]->getTimestamp()
-                ?? throw new InvalidArgumentException('Missing pre-interval header for retarget');
+            $startTimestamp = $previousHeaders[$firstIndex - 1]->getTimestamp();
         } elseif (\count($previousHeaders) > 1) {
             $startTimestamp = $previousHeaders[0]->getTimestamp()
                 - ($previousHeaders[1]->getTimestamp() - $previousHeaders[0]->getTimestamp());

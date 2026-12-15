@@ -6,7 +6,13 @@ A brand-new chain — not a change to real Bitcoin.
 **Experimental, not audited, not for real money.**
 
 Owner and copyright: Ian Croasdell. MIT licence (see `LICENSE`).
+Please read `DISCLAIMER.md` before using this software; see
+`SECURITY.md` for security notes and known limitations, and
+`ARCHITECTURE.md` for how the code is put together.
 An open project to help humanity.
+
+The coin's placeholder ticker is `QBTC`, defined in one place only
+(`ChainParams::COIN_TICKER`) so it can be renamed easily.
 
 ## Quantum-resistance approach
 
@@ -41,11 +47,37 @@ Real sizes for planning (later milestones):
 - Composer
 - OpenSSL 4.x CLI (`openssl genpkey` / `pkeyutl` with ML-DSA and SLH-DSA)
 
+## Quick start
+
+```bash
+composer install        # PHP 8.3+, Composer, OpenSSL 4.x CLI required
+./vendor/bin/phpunit    # run the full test suite
+php bin/regtest.php     # local demo: mine a chain, spend, print balances
+```
+
 ## Run the tests
 
 ```bash
 composer install
 ./vendor/bin/phpunit
+```
+
+With a coverage driver installed (pcov or Xdebug), coverage reports
+(source `src/` is already configured in `phpunit.xml`) can be generated
+with:
+
+```bash
+./vendor/bin/phpunit --coverage-text --coverage-clover coverage/clover.xml
+```
+
+## Static analysis
+
+PHPStan is configured at level 5 in `phpstan.neon` (over `src/`,
+`tests/`, and `bin/`). Install it once and run:
+
+```bash
+composer require --dev phpstan/phpstan:^2.0
+vendor/bin/phpstan analyse
 ```
 
 ## Try the regtest demo
@@ -94,7 +126,13 @@ folder in the system temp directory). Use a fresh data directory per run.
   and state is rebuilt by replaying stored blocks after a restart, which
   also revalidates signatures. `php bin/regtest.php` runs a local demo:
   two wallets, mining, and a spend, with balances printed.
-- M5 — Full test suite polish + docs
+- M5 — Polish & docs: done. PHPStan configured (level 5, `phpstan.neon`),
+  coverage wired up in `phpunit.xml` (needs a pcov/Xdebug driver locally),
+  `DISCLAIMER.md` added (author-only, experimental, unaffiliated with
+  Bitcoin, no liability as far as UK law allows), plus `ARCHITECTURE.md`
+  and `SECURITY.md` (including known limitations). The placeholder ticker
+  `QBTC` lives in the single constant `ChainParams::COIN_TICKER`.
+- M6 — Peer-to-peer networking (planned, not yet started)
 
 This project studied the (Unlicense) `bitcoin-php` library for structure and
 ideas only; all code here is written fresh.

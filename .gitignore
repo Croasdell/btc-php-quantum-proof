@@ -2,3 +2,4 @@ vendor/
 .phpunit.cache/
 composer.phar
 .phpunit.result.cache
+coverage/

@@ -26,7 +26,6 @@ class AddressTest extends TestCase
         $keys = $this->provider->generateKeyPair(SignatureProvider::ALGO_ML_DSA_65);
         $address = PQAddress::fromPublicKeyRaw(PublicKeyEncoding::pemToRaw($keys['publicKey'], SignatureProvider::ALGO_ML_DSA_65), PQAddress::VERSION_MAINNET, Network::mainnet()->getId());
 
-        $this->assertIsString($address->toString());
         $this->assertGreaterThan(20, strlen($address->toString()));
         $this->assertLessThanOrEqual(100, strlen($address->toString()));
 

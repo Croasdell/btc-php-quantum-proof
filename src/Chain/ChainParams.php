@@ -22,6 +22,12 @@ namespace BtcQuantumProof\Chain;
  */
 final class ChainParams
 {
+    /**
+     * Coin ticker (placeholder name — kept in this one constant so the
+     * coin can be renamed by changing a single value).
+     */
+    public const COIN_TICKER = 'QBTC';
+
     public const MAX_BLOCK_SIZE = 2_000_000;
     public const MAX_BLOCK_WEIGHT = 4_000_000;
     public const MAX_FUTURE_BLOCK_TIME = 7200; // seconds (2 hours)

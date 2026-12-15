@@ -1,0 +1,167 @@
+# Architecture
+
+BTC-PHP-Quantum-Proof (placeholder ticker `QBTC`, defined once in
+`ChainParams::COIN_TICKER`) is a brand-new Bitcoin-style chain written in
+PHP. This document describes how the codebase is organised and why. For
+security properties and limitations, see `SECURITY.md`; for the legal
+position, see `DISCLAIMER.md`.
+
+## Layers
+
+Code lives under `src/` in PSR-4 namespaces mirroring the layering:
+
+| Layer | Namespace | Responsibility |
+|---|---|---|
+| Crypto | `BtcQuantumProof\Crypto` | Hashing (SHA-256/SHA3-256), Base58Check, keys, and post-quantum signatures behind the `SignatureProvider` interface |
+| Address | `BtcQuantumProof\Address` | Fixed-length PQ addresses (32-byte public-key hash) |
+| Serializer | `BtcQuantumProof\Serializer` | Canonical varints; transaction/block byte formats |
+| Transaction | `BtcQuantumProof\Transaction` | Inputs, outputs, witnesses, sighash signing/verification |
+| Block | `BtcQuantumProof\Block` | 112-byte header, merkle roots, coinbase construction |
+| Chain | `BtcQuantumProof\Chain` | Params, proof-of-work, block validation, UTXO set, `Blockchain`, persistence stores |
+| Demo | `BtcQuantumProof\RegtestRunner`, `bin/regtest.php` | Local regtest end-to-end demo |
+
+All files use `declare(strict_types=1)`. The only runtime dependency is
+PHP 8.3+ with the system OpenSSL 4.x CLI; PHPUnit and PHPStan are
+dev-only tools.
+
+## Post-quantum signatures
+
+No signature scheme is implemented by hand. `OpenSSLSignatureProvider`
+calls the system `openssl` binary via `proc_open` with an argument array
+(no shell), behind the `SignatureProvider` interface so a native PHP
+library can be swapped in later without touching callers:
+
+- **ML-DSA-65** (FIPS 204) — main scheme: 1952-byte raw public key,
+  3309-byte signature.
+- **SLH-DSA-SHA2-128s** (FIPS 205) — conservative option: 32-byte raw
+  public key, 7856-byte signature.
+
+Private keys are written to temp files with `0600` permissions for the
+duration of a single OpenSSL call and deleted immediately afterwards.
+Public keys are stored in their **raw** form (1952 bytes for ML-DSA-65
+instead of ~2.7 KB of PEM); PEM is rebuilt on demand by
+`PublicKeyEncoding`, which converts between raw keys and SPKI DER/PEM
+(pure-PHP DER encoding, verified byte-identical to OpenSSL's output).
+
+## Addresses and replay protection
+
+An address is a fixed short string regardless of signature scheme: a
+32-byte hash `SHA-256(SHA3-256(rawPublicKey))` plus a version byte and a
+4-byte checksum, Base58Check-encoded. The full public key and signature
+appear only in a transaction's witness when spending.
+
+Every signed message includes the chain/network ID, and the sighash
+additionally commits to it, so a signature created for one network
+(mainnet/testnet/regtest) cannot be replayed on another.
+
+## Transactions
+
+Transactions follow a SegWit-style split:
+
+- The **base** serialization (version, inputs, outputs, locktime) is
+  what the txid (`SHA256d`) commits to — witnesses are excluded, so
+  signing cannot malleate a txid.
+- The **witness** per input carries the raw public key, signature, and
+  algorithm name. A transaction serializes its witnesses only if at
+  least one input is signed.
+- The **sighash** for an input commits to a domain separator
+  (`BQP-SIGHASH-V1`), the network ID, the whole base transaction, the
+  input index, and the spent output's amount and lock (version + hash).
+  A signature therefore cannot be moved to another transaction, input,
+  amount, or recipient.
+
+All length prefixes are canonical Bitcoin varints; non-canonical
+encodings are rejected on parse.
+
+## Blocks and proof-of-work
+
+The 112-byte header commits to two merkle roots: the txid root over base
+transactions and a **witness root** over full transactions (witnesses
+included), so nobody can swap PQ signatures inside a mined block without
+invalidating proof-of-work. Blocks with duplicate txids are rejected
+outright (the CVE-2012-2459 guard).
+
+Limits are sized for PQ signatures (`ChainParams`):
+
+- Max block size **2,000,000 bytes** (≈370 ML-DSA-65 inputs).
+- Max block weight **4,000,000**, where
+  `weight = 3·baseBytes + totalBytes` — witness bytes count at ¼ the
+  base rate.
+
+Proof-of-work is `SHA256d(header) ≤ target` using Bitcoin's compact
+`bits` encoding. Difficulty retargets every interval using the **full**
+interval timespan (N gaps for N blocks — a deliberate fix of Bitcoin's
+N−1 off-by-one, since this is a new chain), clamped to ×4/÷4 and capped
+at the pow limit. Block timestamps must exceed the median of the last 11
+block timestamps and be at most 2 hours ahead of the local clock.
+Regtest params (pow limit `0x207FFFFF`, retarget interval 16) mine in a
+try or two, keeping tests fast.
+
+## Chain, UTXO set, and reorgs
+
+`Blockchain` connects blocks against an in-memory UTXO set and enforces,
+on top of structural block validation:
+
+- inputs exist and are unspent; no double spends within a block or
+  against the UTXO set;
+- coinbase outputs are immature for 100 blocks (configurable);
+- every input's PQ signature verifies against the spent output;
+- outputs ≤ inputs per transaction; no amount or running sum above
+  `MAX_MONEY` (21M coins in smallest units);
+- the coinbase claims at most `subsidy(height) + fees`;
+- the coinbase input's sequence commits to its block height
+  (BIP34-style), so identical miners/rewards still produce unique
+  coinbase txids that cannot overwrite earlier UTXOs.
+
+Connection is speculative: transactions are applied to a copy of the
+UTXO set and only committed on success, so a rejected block never
+mutates chain state. Each connected block records **undo data** (spent
+UTXOs and created outpoint keys). `acceptBlock()` handles forks by
+disconnecting tips via undo data until the fork point, then connecting
+the new branch — best-chain reorganisation without replaying history.
+
+Supply follows Bitcoin's schedule by default, all as `ChainParams`
+values: 50-coin initial subsidy, halving every 210,000 blocks, 21M cap.
+There is no premine: the genesis coinbase follows the same schedule and
+maturity rules as every other coinbase.
+
+## Persistence
+
+`ChainStore` is the storage interface; implementations:
+
+- **SQLite via PDO** (preferred when `pdo_sqlite` is loaded): blocks and
+  undo records as blobs keyed by height, each block+undo written in one
+  transaction (WAL mode). A crash can therefore never leave a block
+  without its undo record.
+- **JSON file** fallback (entire file rewritten per change — fine for
+  local use).
+- **In-memory** store for tests.
+
+On startup a `Blockchain` reloads stored blocks through the normal
+connection path, which rebuilds the UTXO set **by replaying and
+revalidating every block, signatures included**. A restart can therefore
+never resurrect state that current rules would reject.
+
+## Regtest demo
+
+`RegtestRunner` + `bin/regtest.php` create two ML-DSA-65 wallets, mine a
+genesis block plus 101 blocks to Alice, spend the matured genesis
+coinbase to Bob at height 100, print balances (Alice 5050 coins,
+Bob 50), and persist the chain under a data directory.
+
+## Development tooling
+
+- **Tests:** PHPUnit (`./vendor/bin/phpunit`). `phpunit.xml` defines the
+  coverage source (`src/`); generating reports needs a coverage driver
+  (pcov or Xdebug), e.g.
+  `./vendor/bin/phpunit --coverage-text --coverage-clover coverage/clover.xml`.
+- **Static analysis:** PHPStan, configured in `phpstan.neon` at level 5
+  over `src/`, `tests/`, and `bin/`. Install once with
+  `composer require --dev phpstan/phpstan:^2.0`, then run
+  `vendor/bin/phpstan analyse`.
+
+## Roadmap
+
+M6 (not yet started) adds peer-to-peer networking so nodes can sync and
+relay blocks and transactions. Until then this is a single-node chain:
+see `SECURITY.md` for the full list of known limitations.
