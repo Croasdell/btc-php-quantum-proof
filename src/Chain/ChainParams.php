@@ -27,6 +27,15 @@ final class ChainParams
     public const MAX_FUTURE_BLOCK_TIME = 7200; // seconds (2 hours)
     public const MEDIAN_TIME_SPAN = 11;
 
+    /** Smallest units per coin. */
+    public const COIN = 100_000_000;
+    /** Money-cap: no output or input/output sum may exceed this (21M coins). */
+    public const MAX_MONEY = 21_000_000 * self::COIN;
+    /** Bitcoin-like default emission schedule (Ian may change these). */
+    public const DEFAULT_SUBSIDY = 50 * self::COIN;
+    public const DEFAULT_HALVING_INTERVAL = 210_000;
+    public const DEFAULT_COINBASE_MATURITY = 100;
+
     private readonly int $genesisBits;
 
     public function __construct(
@@ -37,7 +46,9 @@ final class ChainParams
         private readonly int $maxBlockSize = self::MAX_BLOCK_SIZE,
         private readonly int $maxBlockWeight = self::MAX_BLOCK_WEIGHT,
         int $genesisBits = 0,
-        private readonly int $coinbaseReward = 50 * 100_000_000, // 50 coins (smallest units)
+        private readonly int $coinbaseReward = self::DEFAULT_SUBSIDY,
+        private readonly int $halvingInterval = self::DEFAULT_HALVING_INTERVAL,
+        private readonly int $coinbaseMaturity = self::DEFAULT_COINBASE_MATURITY,
     ) {
         // 0 means: genesis uses the easiest allowed difficulty.
         $this->genesisBits = $genesisBits !== 0 ? $genesisBits : $this->powLimitBits;
@@ -51,6 +62,41 @@ final class ChainParams
     public function getMaxBlockWeight(): int { return $this->maxBlockWeight; }
     public function getGenesisBits(): int { return $this->genesisBits; }
     public function getCoinbaseReward(): int { return $this->coinbaseReward; }
+    public function getHalvingInterval(): int { return $this->halvingInterval; }
+    public function getCoinbaseMaturity(): int { return $this->coinbaseMaturity; }
+
+    /**
+     * Block subsidy at $height under the halving schedule:
+     * starts at the initial subsidy and halves (integer shift) every
+     * halvingInterval blocks, reaching zero after 63 halvings worth.
+     * With the defaults this mirrors Bitcoin: 50 coins, halving every
+     * 210,000 blocks, total supply approaching but not exceeding 21M.
+     */
+    public function subsidyAtHeight(int $height): int
+    {
+        if ($height < 0) {
+            throw new \InvalidArgumentException('Height cannot be negative');
+        }
+        $halvings = intdiv($height, $this->halvingInterval);
+        if ($halvings >= 63) {
+            return 0;
+        }
+        return $this->coinbaseReward >> $halvings;
+    }
+
+    /** Total coins ever issued under this schedule (approaches MAX_MONEY with defaults). */
+    public function maxSupply(): int
+    {
+        $total = 0;
+        for ($halvings = 0; $halvings < 63; $halvings++) {
+            $subsidy = $this->coinbaseReward >> $halvings;
+            if ($subsidy === 0) {
+                break;
+            }
+            $total += $this->halvingInterval * $subsidy;
+        }
+        return $total;
+    }
 
     public function getTargetTimespan(): int
     {
@@ -69,6 +115,42 @@ final class ChainParams
             $maxBlockWeight,
             $this->genesisBits,
             $this->coinbaseReward,
+            $this->halvingInterval,
+            $this->coinbaseMaturity,
+        );
+    }
+
+    /** Return a copy with a different coinbase maturity (used by tests). */
+    public function withCoinbaseMaturity(int $maturity): self
+    {
+        return new self(
+            $this->networkId,
+            $this->powLimitBits,
+            $this->targetSpacing,
+            $this->retargetInterval,
+            $this->maxBlockSize,
+            $this->maxBlockWeight,
+            $this->genesisBits,
+            $this->coinbaseReward,
+            $this->halvingInterval,
+            $maturity,
+        );
+    }
+
+    /** Return a copy with a different subsidy/halving schedule (used by tests). */
+    public function withSubsidy(int $subsidy, int $halvingInterval): self
+    {
+        return new self(
+            $this->networkId,
+            $this->powLimitBits,
+            $this->targetSpacing,
+            $this->retargetInterval,
+            $this->maxBlockSize,
+            $this->maxBlockWeight,
+            $this->genesisBits,
+            $subsidy,
+            $halvingInterval,
+            $this->coinbaseMaturity,
         );
     }
 

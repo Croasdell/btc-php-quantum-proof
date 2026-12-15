@@ -88,6 +88,13 @@ final class BlockValidator
         if ($transactions[0]->getOutputCount() !== 1) {
             throw new InvalidBlockException('Coinbase must have exactly one output');
         }
+        // BIP34-style height commitment: keeps every coinbase txid unique
+        // even when miner, amount and lock are identical across blocks.
+        if ($transactions[0]->getInput(0)->getSequence() !== $height) {
+            throw new InvalidBlockException(
+                "Coinbase input does not commit to block height {$height}"
+            );
+        }
         for ($i = 1; $i < count($transactions); $i++) {
             if (Block::isCoinbaseTx($transactions[$i])) {
                 throw new InvalidBlockException('Block contains a second coinbase transaction');

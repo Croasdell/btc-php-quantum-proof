@@ -48,11 +48,19 @@ final class Block
         return new self($header, $transactions);
     }
 
-    /** The coinbase transaction paying $rewardOutput. */
-    public static function coinbaseTx(Output $rewardOutput): Transaction
+    /**
+     * The coinbase transaction paying $rewardOutput.
+     *
+     * The coinbase input's sequence commits to the block $height
+     * (BIP34-style): without it, two blocks paying the same reward to
+     * the same address would produce coinbases with identical txids,
+     * and the later UTXO would overwrite the earlier one. BlockValidator
+     * enforces sequence == height.
+     */
+    public static function coinbaseTx(Output $rewardOutput, int $height = 0): Transaction
     {
         $tx = new Transaction(version: 1);
-        $tx->addInput(new Input(new OutPoint(str_repeat("\x00", 32), 0xFFFFFFFF)));
+        $tx->addInput(new Input(new OutPoint(str_repeat("\x00", 32), 0xFFFFFFFF), $height));
         $tx->addOutput($rewardOutput);
         return $tx;
     }

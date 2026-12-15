@@ -44,4 +44,10 @@ final class OutPoint
     {
         return bin2hex($this->txid);
     }
+
+    /** Array/DB key: "<txidHex>:<vout>". */
+    public function key(): string
+    {
+        return $this->txidHex() . ':' . $this->vout;
+    }
 }

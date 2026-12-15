@@ -48,6 +48,18 @@ composer install
 ./vendor/bin/phpunit
 ```
 
+## Try the regtest demo
+
+```bash
+php bin/regtest.php [data-dir]
+```
+
+Creates a fresh local chain (genesis + 101 blocks), makes two ML-DSA-65
+wallets, mines to Alice until the genesis coinbase matures (100 blocks),
+then Alice spends it to Bob. Balances are printed (Alice 5050 coins,
+Bob 50 coins) and the chain is persisted under `[data-dir]` (default: a
+folder in the system temp directory). Use a fresh data directory per run.
+
 ## Status
 
 - M1 — Keys & addresses: done (ML-DSA-65 + SLH-DSA-SHA2-128s keygen/sign/verify,
@@ -67,7 +79,21 @@ composer install
   for OpenSSL calls). Difficulty retargets every interval (clamped ×4/÷4,
   capped at pow limit); timestamps must beat the median of the last 11
   blocks and be at most 2 h in the future. Regtest difficulty is trivial.
-- M4 — Local single-node chain
+- M4 — Local single-node chain: done. Blocks connect against a UTXO set
+  (`Blockchain`): inputs must exist, be mature (coinbase outputs need
+  100 confirmations by default) and carry valid PQ signatures; double
+  spends (within a block or against the UTXO set), outputs exceeding
+  inputs, and amounts above the 21M-coin money cap are rejected. Supply
+  follows Bitcoin's schedule by default (50-coin subsidy halving every
+  210,000 blocks, ~21M cap; all values are `ChainParams` settings) and a
+  coinbase may claim at most subsidy + fees. The coinbase input commits
+  to its block height (BIP34-style) so repeated identical rewards still
+  get unique txids. Each block stores undo data, so best-chain reorgs
+  roll the UTXO set back cleanly (tested with a 2-block reorg). The chain
+  persists to disk — SQLite via PDO when available, JSON file otherwise —
+  and state is rebuilt by replaying stored blocks after a restart, which
+  also revalidates signatures. `php bin/regtest.php` runs a local demo:
+  two wallets, mining, and a spend, with balances printed.
 - M5 — Full test suite polish + docs
 
 This project studied the (Unlicense) `bitcoin-php` library for structure and

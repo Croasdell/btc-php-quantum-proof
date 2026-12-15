@@ -56,10 +56,10 @@ class BlockTest extends TestCase
         return new Key($keys['publicKey'], SignatureProvider::ALGO_ML_DSA_65, 'regtest', $keys['privateKey']);
     }
 
-    private function coinbaseFor(Key $miner, int $amount = 50 * 100_000_000): Transaction
+    private function coinbaseFor(Key $miner, int $amount = 50 * 100_000_000, int $height = 0): Transaction
     {
         $addr = PQAddress::fromPublicKeyRaw($miner->getPublicKeyRaw(), PQAddress::VERSION_MAINNET, 'regtest');
-        return Block::coinbaseTx(Output::payToAddress($amount, $addr));
+        return Block::coinbaseTx(Output::payToAddress($amount, $addr), $height);
     }
 
     /** Mine a genesis block paying $miner, at the fixed test clock. */
@@ -90,7 +90,7 @@ class BlockTest extends TestCase
     {
         $block = Block::create(
             $genesis->hash(),
-            [$this->coinbaseFor(self::$bob), $this->aliceSpend($genesis)],
+            [$this->coinbaseFor(self::$bob, height: 1), $this->aliceSpend($genesis)],
             $this->now,
             $this->params->getGenesisBits()
         );
@@ -185,7 +185,7 @@ class BlockTest extends TestCase
         // any block containing duplicate txids outright).
         $block = Block::create(
             $genesis->hash(),
-            [$this->coinbaseFor(self::$bob), $spend, $spend],
+            [$this->coinbaseFor(self::$bob, height: 1), $spend, $spend],
             $this->now,
             $this->params->getGenesisBits()
         );
@@ -247,7 +247,7 @@ class BlockTest extends TestCase
         $genesis = $this->genesis(self::$alice);
         $block = Block::create(
             $genesis->hash(),
-            [$this->coinbaseFor(self::$bob)],
+            [$this->coinbaseFor(self::$bob, height: 1)],
             $this->now + ChainParams::MAX_FUTURE_BLOCK_TIME + 1,
             $this->params->getGenesisBits()
         );
@@ -269,7 +269,7 @@ class BlockTest extends TestCase
         $validator = new BlockValidator($this->params, static fn () => $futureOk);
         $block = Block::create(
             str_repeat("\x11", 32),
-            [$this->coinbaseFor(self::$bob)],
+            [$this->coinbaseFor(self::$bob, height: 5)],
             1020, // equal to the median -> must be strictly later
             $this->params->getGenesisBits()
         );
@@ -309,23 +309,22 @@ class BlockTest extends TestCase
         $history = $this->history(10, 600, 0x2000000A, 1_000_000);
         $this->assertSame(0x2000000A, ProofOfWork::nextRequiredBits(5, $history, $params));
 
-        // Exactly on schedule (600s spacing): the interval spans only
-        // 9 gaps between 10 blocks (5400s vs 6000s target — the same
-        // off-by-one Bitcoin has), so the target scales by 5400/6000:
-        // 10 * 256^29 * 0.9 = 9 * 256^29 -> mantissa 0x090000, exp 30.
-        $this->assertSame(0x1E090000, ProofOfWork::nextRequiredBits(10, $history, $params));
+        // Exactly on schedule (600s spacing): the FULL interval is
+        // measured (N gaps for N blocks = 6000s, unlike Bitcoin) so the
+        // target is unchanged: canonical compact form of 10 * 256^29.
+        $this->assertSame(0x1E0A0000, ProofOfWork::nextRequiredBits(10, $history, $params));
 
-        // Twice as fast (300s spacing, timespan 2700): target * 2700/6000.
-        // prev target = 10 * 256^29; new = 4.5 * 256^29 -> mantissa 0x048000.
+        // Twice as fast (300s spacing, full timespan 3000): target / 2.
+        // prev target = 10 * 256^29; new = 5 * 256^29 -> compact 0x1E050000.
         $fast = $this->history(10, 300, 0x2000000A, 1_000_000);
-        $this->assertSame(0x1E048000, ProofOfWork::nextRequiredBits(10, $fast, $params));
+        $this->assertSame(0x1E050000, ProofOfWork::nextRequiredBits(10, $fast, $params));
 
-        // Very fast (100s spacing, timespan 900 clamped to 1500): target / 4.
+        // Very fast (100s spacing, full timespan 1000 clamped to 1500): target / 4.
         // new = 2.5 * 256^29 -> compact 0x1E028000.
         $veryFast = $this->history(10, 100, 0x2000000A, 1_000_000);
         $this->assertSame(0x1E028000, ProofOfWork::nextRequiredBits(10, $veryFast, $params));
 
-        // Very slow (3000s spacing, timespan 27000 clamped to 24000): target * 4.
+        // Very slow (3000s spacing, full timespan 30000 clamped to 24000): target * 4.
         // new = 40 * 256^29 -> compact 0x1E280000.
         $slow = $this->history(10, 3000, 0x2000000A, 1_000_000);
         $this->assertSame(0x1E280000, ProofOfWork::nextRequiredBits(10, $slow, $params));

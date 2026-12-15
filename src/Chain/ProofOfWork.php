@@ -140,11 +140,26 @@ final class ProofOfWork
         }
 
         $firstIndex = $height - $interval;
-        $first = $previousHeaders[$firstIndex]
-            ?? throw new InvalidArgumentException("Missing header at height {$firstIndex} for retarget");
+        if (!isset($previousHeaders[$firstIndex])) {
+            throw new InvalidArgumentException("Missing header at height {$firstIndex} for retarget");
+        }
+        // Full-interval measurement (N gaps for N blocks): start from the
+        // block just before the interval. For the first interval that
+        // block does not exist, so a virtual predecessor one first-gap
+        // before genesis is assumed. (Bitcoin measures only N-1 gaps;
+        // we fix that off-by-one for this new chain.)
+        if ($firstIndex > 0) {
+            $startTimestamp = $previousHeaders[$firstIndex - 1]->getTimestamp()
+                ?? throw new InvalidArgumentException('Missing pre-interval header for retarget');
+        } elseif (\count($previousHeaders) > 1) {
+            $startTimestamp = $previousHeaders[0]->getTimestamp()
+                - ($previousHeaders[1]->getTimestamp() - $previousHeaders[0]->getTimestamp());
+        } else {
+            $startTimestamp = $previousHeaders[0]->getTimestamp() - $params->getTargetSpacing();
+        }
 
         $targetTimespan = $params->getTargetTimespan();
-        $actualTimespan = $prev->getTimestamp() - $first->getTimestamp();
+        $actualTimespan = $prev->getTimestamp() - $startTimestamp;
         $clamped = max((int)($targetTimespan / 4), min($targetTimespan * 4, $actualTimespan));
 
         $newTarget = self::divSmall(self::mulSmall(self::bitsToTarget($prev->getBits()), $clamped), $targetTimespan)[0];
