@@ -42,18 +42,20 @@ arithmetic (PHP has no GMP here), and hashing orchestration. These are
 covered by tests, including known-answer vectors and byte-identical PEM
 reconstruction checks — but they have not had an external audit either.
 
-## Networking (M6a: wire protocol and handshake)
+## Networking (M6a: wire protocol and handshake; M6b: block sync)
 
 Peers are unauthenticated plaintext TCP connections — like Bitcoin,
 identity comes from the work and signatures inside messages, never from
-the connection. M6a implements framing and handshaking only; block
-sync (M6b) and transaction relay (M6c) still land on top of it.
+the connection. M6a implements framing and handshaking; M6b adds
+headers-first block sync on top. Transaction relay and the mempool
+arrive with M6c.
 
-Protections in this layer:
+Protections in these layers:
 
 - Per-network wire magic, double-SHA256 checksums, and a hard maximum
-  message size (a full maximum-weight block plus overhead). Bad magic,
-  bad checksums, invalid commands, and oversized length fields are
+  message size (a full maximum-size block — the validator-enforced
+  2,000,000-byte serialized bound — plus overhead). Bad magic, bad
+  checksums, invalid commands, and oversized length fields are
   rejected from the header alone, before payloads are buffered.
 - Handshake checks: matching chain ID and protocol version, no
   duplicate `version`, empty `verack`, and self-connection detection
@@ -63,17 +65,41 @@ Protections in this layer:
   added manually as `host:port`.
 - Peer count cap, and ban score + disconnect for protocol violations
   (garbage framing, oversized headers, handshake abuse).
+- **Headers are validated before bodies are requested.** In M6b sync,
+  each header's parent link, proof-of-work, required difficulty bits
+  and timestamp rules (median-of-11, ≤2 h future) are checked against
+  the branch it extends; only then is the body fetched (≤16 blocks in
+  flight per peer, ≤2,000 headers per message).
+- **Nothing from a peer is stored before full validation.** Bodies go
+  through structural validation, then `Blockchain::acceptBlock`
+  (UTXO/signature/maturity/supply rules; persistence happens only
+  inside that path after success). Orphan blocks — whose parent is not
+  yet connected — live only in a bounded in-memory pool (count and
+  byte caps, FIFO eviction, PoW pre-checked) and are never written to
+  disk.
+- **Penalties for sync misbehaviour:** invalid headers/blocks and
+  malformed sync messages +100 (disconnect); unsolicited blocks +20
+  and dropped unvalidated; `notfound` for advertised blocks +10;
+  oversized `inv`/`getdata`/`headers` messages rejected by the codec
+  before allocation. Inbound application messages are rate-limited
+  per peer (50/sec → +100 disconnect).
 
 Known networking limitations:
 
-- **No sync or relay yet.** Peers can connect and handshake, but cannot
-  yet send blocks or transactions (M6b/M6c). Nothing received from a
-  peer is stored until the M3/M4 validation rules pass — that path does
-  not exist yet and must not be shortcut when it is added.
-- **Rate limiting is coarse.** Bounds today are message-size caps,
-  connection caps, handshake timeouts, and ban-on-protocol-error.
-  Per-peer rate limits for valid-but-flooding traffic (message rates,
-  repeated sync requests) arrive with the sync/relay layers.
+- **No transaction relay yet.** Blocks sync between nodes (M6b), but
+  there is no mempool: peers cannot yet relay transactions, and
+  `Node` answers transaction `getdata` with `notfound` (M6c).
+- **Rate limiting is basic.** There is a per-peer message-rate limit
+  and the caps above, but no per-message-type budgets, no persistent
+  IP bans (ban scores live in memory for the process lifetime), and
+  `ping` is answered below the rate limiter.
+- **A valid-but-UTXO-invalid fork block can disconnect our tip before
+  failing.** Structural failures (merkle/bits/PoW/size/timestamps)
+  are rejected before any chain state changes, but `acceptBlock`
+  disconnects the current branch via undo before UTXO-level checks
+  run, mirroring the local chain semantics. The sender is banned and
+  the disconnected branch can be re-fetched; no funds are created or
+  lost — the UTXO set stays consistent throughout.
 - **Plaintext, unauthenticated transport.** Anyone who can reach the
   port can connect and handshake; there is no TLS or peer identity.
   This matches Bitcoin's model (content is self-validating) but means
@@ -81,11 +107,11 @@ Known networking limitations:
 
 ## Known limitations
 
-- **Single node only (for now).** Networking so far is the M6a wire
-  protocol and handshake — no block sync, mempool, or relay yet (M6b/M6c
-  in progress), no RPC or wallet interface, and no encrypted key
-  storage. Keys exist as PEM strings in process memory; treat any
-  machine running key-signing code as trusted.
+- **No mempool, wallet, or RPC yet.** Nodes sync blocks from peers
+  (M6b), but there is no mempool or transaction relay (M6c), no RPC or
+  wallet interface, and no encrypted key storage. Keys exist as PEM
+  strings in process memory; treat any machine running key-signing
+  code as trusted.
 - **Mining is only practical at regtest difficulty.** `ProofOfWork::mine`
   increments the nonce in PHP. Regtest targets succeed in a few tries;
   mainnet-style difficulty would need an optimised miner before any real
@@ -109,9 +135,10 @@ Known networking limitations:
 - **Clock trust.** Timestamp rules (median-of-11, ≤2h future) assume
   nodes have broadly correct clocks, as in Bitcoin. A badly skewed node
   clock can cause it to reject valid blocks or accept stale work.
-- **No checkpoints or header sync.** A joining node (once networking
-  exists) must validate from genesis. There are no checkpoints, compact
-  sync modes, or pruning.
+- **No checkpoints.** A joining node validates headers and blocks from
+  genesis (headers-first sync helps find the fork quickly, but every
+  header on the way is still fully checked). There are no checkpoints,
+  compact sync modes, or pruning.
 - **64-bit amount assumption.** Amounts are PHP ints; the money cap
   (~2.1×10¹⁵ smallest units) fits comfortably in signed 64-bit, but this
   code must never run on a 32-bit PHP build.

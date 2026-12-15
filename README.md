@@ -134,14 +134,28 @@ folder in the system temp directory). Use a fresh data directory per run.
   `QBTC` lives in the single constant `ChainParams::COIN_TICKER`.
 - M6a — Wire protocol & handshake: done. Bitcoin-style framing
   (per-network magic, command, length, double-SHA256 checksum) with a
-  maximum message size that fits a full 4,000,000-weight block plus
+  maximum message size that fits a full maximum-size block
+  (2,000,000 bytes, the validator-enforced serialized bound) plus
   overhead and nothing bigger; `version`/`verack` handshake (protocol
   version, chain ID, best height, anti-self-connect nonce) and
   `ping`/`pong` over non-blocking TCP. Binds `127.0.0.1` by default
   (public bind needs an explicit flag), no DNS seeds or hard-coded
   peers — peers are added manually as `host:port`. Protocol violations
   ban-score and disconnect the peer. PHPStan raised to level 6, clean.
-- M6b — Block sync & relay (next)
+- M6b — Block sync: done. Headers-first synchronisation
+  (`getheaders`/`headers` with block locators, ≤2,000 headers per
+  message): each header's parent link, proof-of-work, required
+  difficulty bits and timestamp rules are validated before its body is
+  requested (≤16 blocks in flight per peer), and bodies are fully
+  validated through the normal chain rules before anything is stored —
+  peer data is never persisted unvalidated. Out-of-order blocks wait
+  in a bounded in-memory orphan pool (count + byte caps; never on
+  disk). `inv`/`getdata`/`notfound` carry block announcements,
+  locally mined blocks are announced to peers, and reorgs from peers
+  go through the existing undo logic (tested: two nodes mine competing
+  chains, the shorter switches to the longer). Peers are penalised for
+  invalid headers/blocks (+100, disconnect), unsolicited blocks (+20)
+  and junk floods, with a per-peer message rate limit (50/sec).
 - M6c — Mempool & transaction relay (planned)
 
 This project studied the (Unlicense) `bitcoin-php` library for structure and

@@ -140,16 +140,20 @@ class NetworkTest extends TestCase
         WireProtocol::tryDecode('regtest', $hostile);
     }
 
-    public function testMaxMessageSizeCoversFullWeightBlockPlusOverheadOnly(): void
+    public function testMaxMessageSizeCoversFullBlockPlusOverheadOnly(): void
     {
+        // A serialized block (witnesses included) can never exceed
+        // MAX_BLOCK_SIZE — the validator enforces it — so the wire
+        // ceiling is that plus overhead, NOT the (larger) weight limit.
         $this->assertGreaterThanOrEqual(
-            ChainParams::MAX_BLOCK_WEIGHT + WireProtocol::HEADER_SIZE,
+            ChainParams::MAX_BLOCK_SIZE + WireProtocol::HEADER_SIZE,
             WireProtocol::MAX_MESSAGE_SIZE
         );
         $this->assertLessThanOrEqual(
-            ChainParams::MAX_BLOCK_WEIGHT + 1024,
+            ChainParams::MAX_BLOCK_SIZE + 1024,
             WireProtocol::MAX_MESSAGE_SIZE
         );
+        $this->assertLessThan(ChainParams::MAX_BLOCK_WEIGHT, WireProtocol::MAX_MESSAGE_SIZE);
 
         // A payload at the ceiling round-trips.
         $payload = str_repeat('a', WireProtocol::MAX_PAYLOAD_SIZE);

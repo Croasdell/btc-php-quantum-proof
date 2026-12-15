@@ -37,8 +37,17 @@ final class WireProtocol
     public const COMMAND_SIZE = 12;
     public const HEADER_SIZE = 4 + self::COMMAND_SIZE + 4 + 4; // magic+command+length+checksum
 
-    /** Total on-wire size ceiling (framing + payload), in bytes. */
-    public const MAX_MESSAGE_SIZE = ChainParams::MAX_BLOCK_WEIGHT + 1024;
+    /**
+     * Total on-wire size ceiling (framing + payload), in bytes.
+     *
+     * A serialized block (header + transactions, witnesses included)
+     * can never exceed ChainParams::MAX_BLOCK_SIZE — BlockValidator
+     * rejects anything larger — so that bound plus a small overhead
+     * allowance covers the biggest legitimate message. (The weight
+     * limit allows witness bytes at 1/4 rate, but the byte size itself
+     * is what travels on the wire, and it is byte-capped.)
+     */
+    public const MAX_MESSAGE_SIZE = ChainParams::MAX_BLOCK_SIZE + 1024;
 
     /** Largest payload accepted inside one message, in bytes. */
     public const MAX_PAYLOAD_SIZE = self::MAX_MESSAGE_SIZE - self::HEADER_SIZE;

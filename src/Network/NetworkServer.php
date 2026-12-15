@@ -136,6 +136,29 @@ final class NetworkServer
         return $this->peers;
     }
 
+    /**
+     * Disconnect one peer and forget it (used by the sync layer when a
+     * peer's ban score reaches the threshold). Counts as dropped.
+     */
+    public function removePeer(PeerConnection $peer): void
+    {
+        $kept = [];
+        $found = false;
+        foreach ($this->peers as $candidate) {
+            if ($candidate === $peer) {
+                $found = true;
+                continue;
+            }
+            $kept[] = $candidate;
+        }
+        if (!$found) {
+            return;
+        }
+        $this->peers = $kept;
+        $peer->close();
+        $this->droppedPeers++;
+    }
+
     public function getPeerCount(): int
     {
         return \count($this->peers);

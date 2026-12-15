@@ -18,6 +18,7 @@ Code lives under `src/` in PSR-4 namespaces mirroring the layering:
 | Transaction | `BtcQuantumProof\Transaction` | Inputs, outputs, witnesses, sighash signing/verification |
 | Block | `BtcQuantumProof\Block` | 112-byte header, merkle roots, coinbase construction |
 | Chain | `BtcQuantumProof\Chain` | Params, proof-of-work, block validation, UTXO set, `Blockchain`, persistence stores |
+| Network | `BtcQuantumProof\Network` | Wire framing, handshake, headers-first block sync (`Node`), orphan pool |
 | Demo | `BtcQuantumProof\RegtestRunner`, `bin/regtest.php` | Local regtest end-to-end demo |
 
 All files use `declare(strict_types=1)`. The only runtime dependency is
@@ -154,8 +155,11 @@ outbound peers are added by hand as `host:port`.
   checksum (first 4 bytes of double SHA-256 of the payload). Bad magic,
   bad checksums, invalid commands, and oversized length fields are
   rejected immediately. The maximum message size is
-  `MAX_BLOCK_WEIGHT + 1024` bytes on the wire — enough for a full
-  maximum-weight block plus framing overhead, and nothing bigger.
+  `MAX_BLOCK_SIZE + 1024` bytes on the wire: a serialized block
+  (witnesses included) can never exceed `MAX_BLOCK_SIZE` because the
+  validator rejects larger blocks, so that bound plus a small overhead
+  allowance covers the biggest legitimate message. (The weight limit
+  discounts witness bytes, but bytes are what travel on the wire.)
 - **Handshake** (`VersionMessage`, `PeerConnection`): `version`/`verack`
   exchange (protocol version, chain ID, best height, random nonce).
   Wrong chain, incompatible protocol, duplicate versions, payloads on
@@ -169,8 +173,44 @@ outbound peers are added by hand as `host:port`.
   Inbound peers are auto-handshaked with a timeout, the peer count is
   capped, and any protocol violation scores the peer's address 100 ban
   points and disconnects it. Framing/handshake validation is *not*
-  trust — block and transaction validation happen in later layers
-  (M6b/M6c) before anything from a peer is stored.
+  trust — block validation happens in the sync layer below before
+  anything from a peer is stored.
+
+## Block sync (M6b)
+
+`Node` wires a `Blockchain` to a `NetworkServer` and speaks
+headers-first sync (`SyncMessages` codecs; `BlockLocator` builds and
+matches Bitcoin-style locators — newest-first, exponential step-back):
+
+- **Find the fork:** the requester sends `getheaders` with a locator;
+  the responder returns up to 2,000 headers after the fork point
+  (`headers` messages are capped at 2,000; continuation batches follow
+  when the peer is further ahead).
+- **Validate headers before bodies:** each header is checked for
+  parent linkage, proof-of-work, the exact required difficulty bits
+  (retarget rule) and both timestamp rules (median-of-11, ≤2 h future)
+  against the branch it extends. Bodies are requested (`getdata`,
+  ≤16 in flight per peer) only for headers that pass.
+- **Validate bodies before storage:** a block is structurally
+  pre-validated (`BlockValidator` against its parent branch), then
+  connected via `Blockchain::acceptBlock` — UTXO, signature, maturity
+  and supply rules, with undo-based reorgs when the peer's branch wins.
+  The `ChainStore` is written only inside that path, after success, so
+  unvalidated peer data never reaches disk.
+- **Orphans:** blocks whose parent is not yet connected (e.g. delivered
+  out of order during sync) wait in `OrphanPool` — memory only, capped
+  by count (100) and bytes (16 MB) with FIFO eviction, PoW checked
+  before storing — and connect automatically once their parent does.
+- **Announcements:** `inv`/`getdata`/`notfound` carry block hashes;
+  `Node::announceBlock()` announces locally mined (and relayed) blocks
+  to established peers. Transaction entries exist in the format but
+  are served from M6c's mempool later.
+- **Penalties & rate limits:** invalid headers/blocks and codec junk
+  +100 (disconnect), unsolicited blocks +20 and dropped unvalidated,
+  `notfound` for advertised blocks +10, and inbound application
+  messages rate-limited per peer (50/sec → +100). Oversized `inv`/
+  `getdata` entry counts and >2,000-header messages are rejected by
+  the codec before allocation.
 
 ## Regtest demo
 
@@ -185,7 +225,7 @@ Bob 50), and persist the chain under a data directory.
   coverage source (`src/`); generating reports needs a coverage driver
   (pcov or Xdebug), e.g.
   `./vendor/bin/phpunit --coverage-text --coverage-clover coverage/clover.xml`.
-- **Static analysis:** PHPStan, configured in `phpstan.neon` at level 5
+- **Static analysis:** PHPStan, configured in `phpstan.neon` at level 6
   over `src/`, `tests/`, and `bin/`. Install once with
   `composer require --dev phpstan/phpstan:^2.0`, then run
   `vendor/bin/phpstan analyse`.
@@ -193,8 +233,8 @@ Bob 50), and persist the chain under a data directory.
 ## Roadmap
 
 M6 adds peer-to-peer networking in three sub-steps: M6a wire protocol
-and handshake (done, above), M6b block sync and relay, and M6c mempool
-and transaction relay with the multi-node `bin/regtest-net.php` demo.
-Until M6b/M6c land, peers can connect and handshake but cannot yet sync
-or relay chain data: see `SECURITY.md` for the full list of known
-limitations.
+and handshake (done, above), M6b block sync (done, above), and M6c
+mempool and transaction relay with the multi-node
+`bin/regtest-net.php` demo. Until M6c lands, nodes sync blocks but
+transactions are not relayed: see `SECURITY.md` for the full list of
+known limitations.
