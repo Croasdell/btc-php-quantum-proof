@@ -369,6 +369,62 @@ class ChainTest extends TestCase
         $params->subsidyAtHeight(-1);
     }
 
+    public function testCoinbaseMaturityIs100OnAllNetworksByDefault(): void
+    {
+        // The regtest-net *demo* overrides this to 2 for speed
+        // (bin/regtest-net.php), but the network parameters themselves
+        // — mainnet, testnet and regtest alike — must stay at 100.
+        foreach (['mainnet', 'testnet', 'regtest'] as $network) {
+            $base = ChainParams::forNetwork($network);
+            $this->assertSame(100, $base->getCoinbaseMaturity(), "{$network} maturity");
+            $this->assertSame(ChainParams::DEFAULT_COINBASE_MATURITY, $base->getCoinbaseMaturity());
+            // Copies made by the with* helpers must preserve it too.
+            $this->assertSame(100, $base->withLimits(1_000, 1_000)->getCoinbaseMaturity());
+            $this->assertSame(100, $base->withSubsidy(50 * ChainParams::COIN, 210_000)->getCoinbaseMaturity());
+        }
+        $this->expectException(InvalidArgumentException::class);
+        ChainParams::forNetwork('bogusnet');
+    }
+
+    public function testNetworksHaveDistinctGenesisPortsAndUnspendableGenesisSubsidy(): void
+    {
+        $regtest = ChainParams::regtest();
+        $testnet = ChainParams::testnet();
+        $mainnet = ChainParams::mainnet();
+
+        // Distinct default ports and genesis timestamps.
+        $ports = [$regtest->getDefaultPort(), $testnet->getDefaultPort(), $mainnet->getDefaultPort()];
+        $this->assertSame($ports, array_values(array_unique($ports)));
+        $stamps = [$regtest->getGenesisTimestamp(), $testnet->getGenesisTimestamp(), $mainnet->getGenesisTimestamp()];
+        $this->assertSame($stamps, array_values(array_unique($stamps)));
+
+        // Deterministic genesis blocks differ per network...
+        $regGenesis = $regtest->genesisBlock();
+        $this->assertSame($regGenesis->hash(), $regtest->genesisBlock()->hash(), 'regtest genesis deterministic');
+        $this->assertNotSame($regGenesis->hash(), $testnet->genesisBlock()->hash());
+
+        // ...and the genesis subsidy is locked to the published
+        // unspendable genesis hash (no premine anyone can move).
+        $expectedLock = \BtcQuantumProof\Crypto\Hash::doubleSha256('BQP-GENESIS-V1-regtest');
+        $genesisOutput = $regGenesis->getTransaction(0)->getOutput(0);
+        $this->assertSame($expectedLock, $genesisOutput->getLockHash());
+        $this->assertSame($regtest->subsidyAtHeight(0), $genesisOutput->getAmount());
+
+        // A fresh chain can boot from the network genesis and sync
+        // with another identically-booted chain.
+        $makeChain = static function (ChainParams $params): Blockchain {
+            $chain = new Blockchain($params, self::$provider, ChainStoreFactory::inMemory(), static fn (): int => 1_800_000_000);
+            $chain->initNetworkGenesis();
+            return $chain;
+        };
+        $a = $makeChain($regtest);
+        $b = $makeChain(ChainParams::regtest());
+        $this->assertSame($a->getTipHash(), $b->getTipHash());
+        $this->assertSame($expectedLock, $a->getUtxoSet()->balanceForLockHash($expectedLock) === $genesisOutput->getAmount()
+            ? $expectedLock
+            : '');
+    }
+
     public function testHalvingIntegrationSmallSchedule(): void
     {
         // 10-coin subsidy halving every 3 blocks: 10,10,10,5,5,5,2.5...

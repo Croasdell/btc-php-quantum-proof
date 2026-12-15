@@ -323,6 +323,59 @@ class NetworkTest extends TestCase
         $this->assertSame($nonce, $messages[0]['payload']);
     }
 
+    public function testMessageSentJustBeforeDisconnectIsDelivered(): void
+    {
+        [$a, $b] = stream_socket_pair(\STREAM_PF_UNIX, \STREAM_SOCK_STREAM, 0);
+        $this->assertNotFalse($a);
+        $this->assertNotFalse($b);
+        stream_set_blocking($a, false);
+        stream_set_blocking($b, false);
+        $sender = new PeerConnection($a, 'regtest');
+        $receiver = new PeerConnection($b, 'regtest');
+        $this->clients[] = $sender;
+        $this->clients[] = $receiver;
+
+        // A wallet broadcast sends one transaction and hangs up
+        // immediately (bin/wallet.php). The complete message must
+        // survive the EOF that follows it — regression: readAvailable
+        // used to throw on that EOF and discard buffered messages,
+        // silently losing the transaction.
+        $sender->sendMessage('tx', 'payload-bytes');
+        $sender->close();
+
+        $messages = $receiver->readAvailable(50);
+        $this->assertCount(1, $messages);
+        $this->assertSame('tx', $messages[0]['command']);
+        $this->assertSame('payload-bytes', $messages[0]['payload']);
+        $this->assertTrue($receiver->isClosed());
+    }
+
+    public function testServerDeliversFinalMessageFromDisconnectingPeerAndPrunesIt(): void
+    {
+        $server = $this->makeServer();
+        $client = $this->connectClient($server->getAddress());
+        [$client, $serverPeer] = $this->completedPair($server, $client);
+
+        $client->sendMessage('tx', 'last-words');
+        $client->close();
+
+        $seen = [];
+        for ($i = 0; $i < 200; $i++) {
+            $events = $server->poll(5);
+            foreach ($events['messages'] as $message) {
+                $seen[] = $message;
+            }
+            if ($seen !== [] && $server->getPeers() === []) {
+                break;
+            }
+        }
+        $this->assertCount(1, $seen);
+        $this->assertSame('tx', $seen[0]['command']);
+        $this->assertSame('last-words', $seen[0]['payload']);
+        $this->assertSame([], $server->getPeers(), 'disconnected peer must be pruned, not leaked');
+        $this->assertSame(0, $server->getDroppedPeerCount(), 'hanging up after sending is not a protocol error');
+    }
+
     public function testSelfConnectionDetectedOverSocketPair(): void
     {
         [$a, $b] = stream_socket_pair(\STREAM_PF_UNIX, \STREAM_SOCK_STREAM, 0);
@@ -430,8 +483,11 @@ class NetworkTest extends TestCase
         $this->assertEquals(1, $server->getPeerCount());
         $this->assertGreaterThanOrEqual(1, $server->getDroppedPeerCount());
 
-        // The refused second client sees the connection closed.
-        $this->expectException(ProtocolException::class);
-        $second->readAvailable(50);
+        // The refused second client sees the connection closed: no
+        // messages arrive and the connection reports itself closed
+        // (EOF at a message boundary returns what was buffered —
+        // here, nothing — rather than throwing).
+        $this->assertSame([], $second->readAvailable(50));
+        $this->assertTrue($second->isClosed());
     }
 }

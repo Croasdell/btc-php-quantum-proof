@@ -158,19 +158,32 @@ final class PeerConnection
      *
      * @return list<array{command: string, payload: string}>
      *
-     * @throws ProtocolException on framing violations or peer disconnect
+     * If the peer disconnects right after sending (EOF at a message
+     * boundary), the complete messages buffered so far are still
+     * returned rather than discarded — a wallet that broadcasts one
+     * transaction and immediately hangs up must not lose it.
+     *
+     * @return list<array{command: string, payload: string}>
+     *
+     * @throws ProtocolException on framing violations
      */
     public function readAvailable(int $waitMs = 0): array
     {
         $messages = [];
         $first = true;
-        while (($message = $this->nextMessage($first ? $waitMs : 0)) !== null) {
-            $first = false;
-            if ($message['command'] === 'ping') {
-                $this->handlePing($message['payload']);
-                continue;
+        try {
+            while (($message = $this->nextMessage($first ? $waitMs : 0)) !== null) {
+                $first = false;
+                if ($message['command'] === 'ping') {
+                    $this->handlePing($message['payload']);
+                    continue;
+                }
+                $messages[] = $message;
             }
-            $messages[] = $message;
+        } catch (ProtocolException $e) {
+            if (!$this->closed) {
+                throw $e;
+            }
         }
         return $messages;
     }
@@ -312,7 +325,8 @@ final class PeerConnection
         $read = [$this->stream];
         $write = null;
         $except = null;
-        $ready = stream_select($read, $write, $except, intdiv($waitMs, 1000), ($waitMs % 1000) * 1000);
+        // @: EINTR (signal during daemon shutdown) reads as "nothing arrived".
+        $ready = @stream_select($read, $write, $except, intdiv($waitMs, 1000), ($waitMs % 1000) * 1000);
         if ($ready === false || $ready === 0) {
             return false;
         }
@@ -336,7 +350,7 @@ final class PeerConnection
         $read = [$this->stream];
         $write = null;
         $except = null;
-        stream_select($read, $write, $except, intdiv($waitMs, 1000), ($waitMs % 1000) * 1000);
+        @stream_select($read, $write, $except, intdiv($waitMs, 1000), ($waitMs % 1000) * 1000);
     }
 
     /** Write every byte, waiting politely when the socket buffer is full. */
@@ -354,7 +368,7 @@ final class PeerConnection
                 $read = null;
                 $write = [$this->stream];
                 $except = null;
-                $ready = stream_select($read, $write, $except, 0, 100000);
+                $ready = @stream_select($read, $write, $except, 0, 100000);
                 if (($ready === false || $ready === 0) && microtime(true) > $deadline) {
                     throw new ProtocolException('Socket write timed out');
                 }

@@ -159,6 +159,38 @@ final class Node
      */
     public function mineBlock(Key $minerKey, int $timestamp): Block
     {
+        $minerAddress = PQAddress::fromPublicKeyRaw(
+            $minerKey->getPublicKeyRaw(),
+            PQAddress::VERSION_MAINNET,
+            $minerKey->getNetworkId(),
+        );
+        $block = $this->buildMiningBlock($minerAddress, $timestamp);
+        $mined = ProofOfWork::mine($block);
+        $this->connectLocalBlock($mined);
+        return $mined;
+    }
+
+    /**
+     * Connect a locally produced (mined) block: join the best chain,
+     * refresh the mempool, and announce it to peers. Used both by
+     * mineBlock() above and by the daemon when a mining worker
+     * process returns a solved template.
+     */
+    public function connectLocalBlock(Block $block): void
+    {
+        $this->chain->connectBlock($block);
+        $this->mempool?->refresh();
+        $this->announceBlock($block);
+    }
+
+    /**
+     * Build (but do not mine) the next block template: pooled
+     * transactions in fee-rate order within the size/weight limits,
+     * coinbase paying $payoutAddress subsidy + fees. The daemon
+     * hands this template to mining worker processes.
+     */
+    public function buildMiningBlock(PQAddress $payoutAddress, int $timestamp): Block
+    {
         if ($this->mempool === null) {
             throw new \RuntimeException('No mempool configured on this node');
         }
@@ -171,13 +203,8 @@ final class Node
             $available[$key] = $utxo->getOutput();
         }
 
-        $minerAddress = PQAddress::fromPublicKeyRaw(
-            $minerKey->getPublicKeyRaw(),
-            PQAddress::VERSION_MAINNET,
-            $minerKey->getNetworkId(),
-        );
         $makeCoinbase = static fn (int $amount): Transaction => Block::coinbaseTx(
-            Output::payToAddress($amount, $minerAddress),
+            Output::payToAddress($amount, $payoutAddress),
             $nextHeight,
         );
 
@@ -232,17 +259,12 @@ final class Node
         }
 
         $coinbaseAmount = $this->params->subsidyAtHeight($nextHeight) + $fees;
-        $block = Block::create(
+        return Block::create(
             $this->chain->getTipHash(),
             [$makeCoinbase($coinbaseAmount), ...$selected],
             $timestamp,
             $requiredBits,
         );
-        $mined = ProofOfWork::mine($block);
-        $this->chain->connectBlock($mined);
-        $this->mempool->refresh();
-        $this->announceBlock($mined);
-        return $mined;
     }
 
     /** Manually connect to one peer ("host:port") and start its handshake. */

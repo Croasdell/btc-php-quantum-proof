@@ -4,6 +4,12 @@ declare(strict_types=1);
 
 namespace BtcQuantumProof\Chain;
 
+use BtcQuantumProof\Address\PQAddress;
+use BtcQuantumProof\Block\Block;
+use BtcQuantumProof\Crypto\Hash;
+use BtcQuantumProof\Transaction\Output;
+use InvalidArgumentException;
+
 /**
  * Consensus parameters for a chain/network.
  *
@@ -55,6 +61,8 @@ final class ChainParams
         private readonly int $coinbaseReward = self::DEFAULT_SUBSIDY,
         private readonly int $halvingInterval = self::DEFAULT_HALVING_INTERVAL,
         private readonly int $coinbaseMaturity = self::DEFAULT_COINBASE_MATURITY,
+        private readonly int $genesisTimestamp = 1_700_000_000,
+        private readonly int $defaultPort = 0,
     ) {
         // 0 means: genesis uses the easiest allowed difficulty.
         $this->genesisBits = $genesisBits !== 0 ? $genesisBits : $this->powLimitBits;
@@ -70,6 +78,43 @@ final class ChainParams
     public function getCoinbaseReward(): int { return $this->coinbaseReward; }
     public function getHalvingInterval(): int { return $this->halvingInterval; }
     public function getCoinbaseMaturity(): int { return $this->coinbaseMaturity; }
+    public function getGenesisTimestamp(): int { return $this->genesisTimestamp; }
+    /** Default P2P listen port for this network (0 = none set). */
+    public function getDefaultPort(): int { return $this->defaultPort; }
+
+    /** Address version byte used on this network (regtest reuses mainnet's). */
+    public function getAddressVersion(): int
+    {
+        return $this->networkId === 'testnet' ? PQAddress::VERSION_TESTNET : PQAddress::VERSION_MAINNET;
+    }
+
+    /**
+     * The (identical-on-every-node) genesis coinbase output for this
+     * network: the normal height-0 subsidy, locked to
+     * SHA256d("BQP-GENESIS-V1-<network>"). Nobody knows a public key
+     * whose hash is that value, so the genesis subsidy is unspendable
+     * — there is no premine anyone can ever move.
+     */
+    public function genesisOutput(): Output
+    {
+        return new Output(
+            $this->subsidyAtHeight(0),
+            Hash::doubleSha256('BQP-GENESIS-V1-' . $this->networkId),
+            $this->getAddressVersion(),
+        );
+    }
+
+    /** The mined genesis block for this network (deterministic). */
+    public function genesisBlock(): Block
+    {
+        $block = Block::create(
+            str_repeat("\x00", 32),
+            [Block::coinbaseTx($this->genesisOutput(), 0)],
+            $this->genesisTimestamp,
+            $this->genesisBits,
+        );
+        return ProofOfWork::mine($block);
+    }
 
     /**
      * Block subsidy at $height under the halving schedule:
@@ -123,6 +168,8 @@ final class ChainParams
             $this->coinbaseReward,
             $this->halvingInterval,
             $this->coinbaseMaturity,
+            $this->genesisTimestamp,
+            $this->defaultPort,
         );
     }
 
@@ -140,6 +187,8 @@ final class ChainParams
             $this->coinbaseReward,
             $this->halvingInterval,
             $maturity,
+            $this->genesisTimestamp,
+            $this->defaultPort,
         );
     }
 
@@ -157,22 +206,67 @@ final class ChainParams
             $subsidy,
             $halvingInterval,
             $this->coinbaseMaturity,
+            $this->genesisTimestamp,
+            $this->defaultPort,
         );
     }
 
+    /**
+     * Mainnet: NOT LAUNCHED. Params/difficulty/genesis here are
+     * placeholders to be deliberately re-tuned (and the genesis block
+     * pre-mined with a fast miner) before any real launch.
+     */
     public static function mainnet(): self
     {
-        return new self('mainnet', 0x1D00FFFF, 600, 2016);
+        return new self(
+            'mainnet',
+            0x1D00FFFF,
+            600,
+            2016,
+            genesisTimestamp: 1_700_000_000,
+            defaultPort: 28741,
+        );
     }
 
+    /**
+     * Testnet: its own magic, ports and genesis block. Difficulty
+     * starts ~512 tries/block so the PHP nonce miner can keep up on
+     * a home server; retargeting clamps ×4/÷4 every 2,016 blocks.
+     * Still placeholder tuning for a pre-launch network.
+     */
     public static function testnet(): self
     {
-        return new self('testnet', 0x1D00FFFF, 600, 2016);
+        return new self(
+            'testnet',
+            0x1F7FFFFF,
+            600,
+            2016,
+            genesisTimestamp: 1_710_000_000,
+            defaultPort: 28742,
+        );
     }
 
     /** Regtest: trivial difficulty (mines in ~1 try) and a short retarget interval. */
     public static function regtest(): self
     {
-        return new self('regtest', 0x207FFFFF, 600, 16);
+        return new self(
+            'regtest',
+            0x207FFFFF,
+            600,
+            16,
+            genesisTimestamp: 1_720_000_000,
+            defaultPort: 28743,
+        );
+    }
+
+    /** Params for a network id ('mainnet'|'testnet'|'regtest'). */
+    public static function forNetwork(string $networkId): self
+    {
+        return match ($networkId) {
+            'mainnet' => self::mainnet(),
+            'testnet' => self::testnet(),
+            'regtest' => self::regtest(),
+            default => throw new InvalidArgumentException("Unknown network '{$networkId}' (expected mainnet, testnet or regtest)"),
+        };
     }
 }

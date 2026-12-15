@@ -83,10 +83,10 @@ class PQAddress
      *
      * @throws \InvalidArgumentException if the address is malformed, has a wrong version byte, or a bad checksum
      */
-    public static function fromString(string $address, int $expectedVersion = self::VERSION_MAINNET): self
+    public static function fromString(string $address, int $expectedVersion = self::VERSION_MAINNET, string $networkId = 'mainnet'): self
     {
         $decoded = Base58::decodeCheck($address, $expectedVersion);
-        return new self($decoded['data'], $decoded['version'], 'mainnet');
+        return new self($decoded['data'], $decoded['version'], $networkId);
     }
 
     public function equals(self $other): bool

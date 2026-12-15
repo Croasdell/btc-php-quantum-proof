@@ -215,6 +215,14 @@ final class NetworkServer
         $messages = [];
         $errors = [];
 
+        // Drop peers whose disconnect was noticed at the end of the
+        // previous poll (their final buffered messages were already
+        // returned then; keeping the corpse would leak a peer slot).
+        $this->peers = \array_values(\array_filter(
+            $this->peers,
+            static fn (PeerConnection $peer): bool => !$peer->isClosed(),
+        ));
+
         // Wait for the listener or any peer socket, up to the timeout.
         $read = [$this->listenSocket];
         foreach ($this->peers as $peer) {
@@ -224,7 +232,9 @@ final class NetworkServer
         }
         $write = null;
         $except = null;
-        \stream_select($read, $write, $except, intdiv($waitMs, 1000), ($waitMs % 1000) * 1000);
+        // @: a signal (e.g. SIGINT during daemon shutdown) interrupts
+        // the select with EINTR; treat that as "nothing ready".
+        @\stream_select($read, $write, $except, intdiv($waitMs, 1000), ($waitMs % 1000) * 1000);
         $listenReady = \in_array($this->listenSocket, $read, true);
 
         // Accept pending inbound connections (only when the listener was
@@ -258,7 +268,7 @@ final class NetworkServer
             $check = [$this->listenSocket];
             $checkWrite = null;
             $checkExcept = null;
-            $listenReady = \stream_select($check, $checkWrite, $checkExcept, 0, 0) > 0;
+            $listenReady = @\stream_select($check, $checkWrite, $checkExcept, 0, 0) > 0;
         }
 
         // Advance handshakes and read application messages per peer.

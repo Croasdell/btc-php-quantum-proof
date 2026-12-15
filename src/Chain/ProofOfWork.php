@@ -114,6 +114,75 @@ final class ProofOfWork
     }
 
     /**
+     * Search a strided nonce range for a valid header: tries
+     * $startNonce, $startNonce+$stride, ... for up to $rounds values
+     * (stopping at the uint32 nonce ceiling). Returns the solved
+     * block, or null when this slice found nothing.
+     *
+     * This is the unit of work for out-of-process mining workers
+     * (see bin/node.php --mine-worker): each worker owns one stride
+     * (e.g. worker i of n tries nonces i, i+n, i+2n, ...), so the
+     * node process itself never blocks on hashing.
+     */
+    public static function tryMineRange(Block $block, int $startNonce, int $stride, int $rounds): ?Block
+    {
+        if ($startNonce < 0 || $stride < 1 || $rounds < 1) {
+            throw new InvalidArgumentException('Invalid mining range parameters');
+        }
+        $header = $block->getHeader();
+        $target = self::bitsToTarget($header->getBits());
+        for ($k = 0; $k < $rounds; $k++) {
+            $nonce = $startNonce + $k * $stride;
+            if ($nonce > 0xFFFFFFFF) {
+                break;
+            }
+            $candidate = $header->withNonce($nonce);
+            if (strcmp($candidate->hash(), $target) <= 0) {
+                return new Block($candidate, $block->getTransactions());
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Search an endless strided nonce range, advancing chunk by chunk
+     * until a solution is found: $startNonce, $startNonce+$stride, ...
+     * The start nonce MUST advance by $chunkRounds*$stride after each
+     * chunk — retrying the same chunk would loop forever whenever the
+     * first chunk happens to contain no solution (found live in the
+     * M7 smoke test: workers rehashed the same 2,000 nonces at a
+     * retarget boundary where the expected search exceeded the chunk).
+     *
+     * On reaching the uint32 nonce ceiling the search wraps back to
+     * the start of this worker's residue class and rescans (in
+     * practice the template is stale long before then). Returns null
+     * only if $shouldContinue reports false (e.g. the parent node
+     * process has gone away).
+     *
+     * @param null|\Closure(): bool $shouldContinue checked before each chunk
+     */
+    public static function mineStrided(Block $block, int $startNonce, int $stride, int $chunkRounds = 2000, ?\Closure $shouldContinue = null): ?Block
+    {
+        if ($startNonce < 0 || $startNonce > 0xFFFFFFFF || $stride < 1 || $chunkRounds < 1) {
+            throw new InvalidArgumentException('Invalid mining range parameters');
+        }
+        $firstNonce = $startNonce % $stride;
+        while (true) {
+            if ($shouldContinue !== null && !$shouldContinue()) {
+                return null;
+            }
+            $found = self::tryMineRange($block, $startNonce, $stride, $chunkRounds);
+            if ($found !== null) {
+                return $found;
+            }
+            $startNonce += $chunkRounds * $stride;
+            if ($startNonce > 0xFFFFFFFF) {
+                $startNonce = $firstNonce;
+            }
+        }
+    }
+
+    /**
      * Difficulty required for the block at $height, given all previous
      * headers in ascending height order (index = height).
      *

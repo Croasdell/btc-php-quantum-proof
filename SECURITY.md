@@ -109,6 +109,19 @@ Protections in these layers:
   not misbehaviour worth a ban). Locally mined blocks pull pooled
   transactions in fee-rate order within the block size/weight limits,
   and the coinbase may claim at most subsidy + collected fees.
+- **Control interface is loopback-only and cookie-authenticated.**
+  The daemon's HTTP control API refuses any non-loopback bind in its
+  constructor, compares credentials with `hash_equals`, and reads
+  them from `<datadir>/.cookie` created with mode 0600. It can
+  start/stop mining and report status, but it cannot move funds.
+- **Wallet keys are encrypted at rest.** The wallet file uses
+  AES-256-GCM with a PBKDF2-HMAC-SHA256-derived key (200,000
+  iterations, per-file random salt and IV), is written with mode
+  0600, and a wrong password fails decryption rather than loading
+  partial keys. The CLI never prints private keys. Passwords can
+  come from `$BQP_WALLET_PASSWORD` for scripts — prefer the
+  interactive prompt on shared machines, where environment variables
+  are visible to other local processes.
 
 Known networking limitations:
 
@@ -135,19 +148,29 @@ Known networking limitations:
   port can connect and handshake; there is no TLS or peer identity.
   This matches Bitcoin's model (content is self-validating) but means
   network metadata is exposed to anyone on the path.
+- **Control interface is plaintext HTTP on loopback.** Anyone with
+  shell access to the machine (or the cookie file) can control the
+  node; the daemon assumes the host itself is trusted. Never port-
+  forward the control port — the server refuses non-loopback binds,
+  but the data directory permissions are the real boundary.
 
 ## Known limitations
 
-- **No wallet or RPC yet.** Nodes sync blocks, relay transactions,
-  and can mine locally (M6b/M6c), but there is no wallet or RPC
-  interface and no encrypted key storage. Keys exist as PEM strings
-  in process memory; treat any machine running key-signing code as
-  trusted.
-- **Mining is only practical at regtest difficulty.** `ProofOfWork::mine`
-  increments the nonce in PHP. Regtest targets succeed in a few tries;
-  mainnet-style difficulty would need an optimised miner before any real
-  launch. Difficulty parameters in `ChainParams` are inherited from
-  Bitcoin's shape and will need deliberate tuning for real hardware.
+- **Wallet is minimal.** There is an encrypted wallet file and CLI
+  (create/new address/balance/history/send — M7), but no HD/seed
+  derivation, no coin control, and no general RPC beyond the node's
+  loopback control endpoints. Back up wallet file + password
+  together; losing either loses the keys. Treat any machine
+  running key-signing code as trusted: decrypted keys exist as PEM
+  strings in process memory while the wallet is unlocked.
+- **Mining is only practical at easy difficulty.** PoW hashing is
+  PHP SHA256d, now fanned out over worker processes, but throughput
+  is still far below optimised miners. Regtest/testnet targets
+  succeed readily; mainnet-style difficulty would need a fast
+  native miner before any real launch (mainnet is unlaunched and
+  the daemon refuses to bootstrap it). Difficulty parameters in
+  `ChainParams` are inherited from Bitcoin's shape and will need
+  deliberate tuning for real hardware.
 - **OpenSSL CLI dependency.** Signatures depend on a system OpenSSL 4.x
   with ML-DSA/SLH-DSA support, invoked by spawning processes. Algorithm
   naming and availability vary between OpenSSL versions

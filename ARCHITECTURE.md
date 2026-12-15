@@ -18,9 +18,11 @@ Code lives under `src/` in PSR-4 namespaces mirroring the layering:
 | Transaction | `BtcQuantumProof\Transaction` | Inputs, outputs, witnesses, sighash signing/verification |
 | Block | `BtcQuantumProof\Block` | 112-byte header, merkle roots, coinbase construction |
 | Chain | `BtcQuantumProof\Chain` | Params, proof-of-work, block validation, UTXO set, `Blockchain`, persistence stores |
-| Network | `BtcQuantumProof\Network` | Wire framing, handshake, headers-first block sync (`Node`), orphan pool |
+| Network | `BtcQuantumProof\Network` | Wire framing, handshake, headers-first block sync (`Node`), orphan pool, daemon config/control server/mining coordinator |
 | Mempool | `BtcQuantumProof\Mempool` | Transaction pool: full admission validation, conflict tracking, fee-rate eviction, refresh after chain changes |
+| Wallet | `BtcQuantumProof\Wallet` | Encrypted wallet file (PBKDF2 + AES-256-GCM), balances, history scan, spend construction |
 | Demo | `BtcQuantumProof\RegtestRunner`, `bin/regtest.php`, `bin/regtest-net.php` | Local regtest demos (single-node and multi-node) |
+| Entrypoints | `bin/node.php`, `bin/wallet.php` | Long-running node daemon (config file, loopback control, worker-process mining); wallet CLI |
 
 All files use `declare(strict_types=1)`. The only runtime dependency is
 PHP 8.3+ with the system OpenSSL 4.x CLI; PHPUnit and PHPStan are
@@ -267,6 +269,71 @@ relays transactions between peers with the Bitcoin-style
   size/weight limits), builds the coinbase for subsidy + collected
   fees, mines, connects, refreshes the pool, and announces the block.
 
+## Node daemon, control interface, wallet (M7)
+
+- **Networks & genesis (`ChainParams`).** Mainnet/testnet/regtest
+  each have their own wire magic (M6a), default P2P port
+  (28741/28742/28743), genesis timestamp, and difficulty params.
+  `genesisBlock()` is deterministic and identical on every node;
+  its subsidy output is locked to `SHA256d("BQP-GENESIS-V1-<network>")`,
+  a hash with no known key preimage, so the genesis 50 coins are
+  unspendable (no premine). Testnet starts at ~512-tries difficulty
+  so the PHP miner keeps up; mainnet params are placeholders for an
+  unlaunched network (the daemon refuses to bootstrap a fresh
+  mainnet chain). Coinbase maturity is **100 everywhere by default**
+  — the `bin/regtest-net.php` demo (and tests) override it to 2
+  locally, which is a test/demo-only setting, not a network param.
+- **Daemon (`bin/node.php`, `NodeConfig`).** INI config file
+  (`config/node.example.ini`) + CLI overrides: network, data dir,
+  bind/port, repeatable `connect=` peers (retried every 60 s),
+  mining on/off, mining worker count, payout address, control
+  toggle/port, log file. Logs go to `<datadir>/node.log` + stdout;
+  SIGINT/SIGTERM (pcntl) set a shutdown flag checked by the main
+  loop for clean exit. A fresh data dir is booted with
+  `Blockchain::initNetworkGenesis()`; an existing one is replayed
+  and revalidated as usual.
+- **Mining without blocking the node.** `Node::buildMiningBlock()`
+  produces an unmined template (same fee-rate selection as
+  `mineBlock()`); `MiningCoordinator` spawns N worker *processes*
+  (`bin/node.php --mine-worker <template> <result> <start> <stride>`),
+  each searching a strided nonce range chunk by chunk via
+  `ProofOfWork::mineStrided()` — the nonce range must *advance*
+  after every chunk (retrying a fixed first chunk would never find
+  a solution beyond it; caught live in the M7 smoke test) — and
+  writing a solved block to a result file. The daemon polls results, stops workers when the
+  tip/template changes, and connects solutions via
+  `Node::connectLocalBlock()` (connect + mempool refresh + announce).
+  Workers also exit if their parent disappears.
+- **Control interface (`ControlServer`).** Minimal non-blocking
+  HTTP/1.1 JSON API bound to **127.0.0.1 only** (enforced in the
+  constructor), Basic-authenticated against the cookie file
+  `<datadir>/.cookie` (`user:password`, created mode 0600 on first
+  start). Endpoints: `GET /status`, `/peers`, `/height`, `/mempool`,
+  `POST /mining/start`, `POST /mining/stop`.
+- **Wallet (`bin/wallet.php`, `src/Wallet/Wallet`).** The wallet
+  file encrypts the serialized keys (JSON per key) with AES-256-GCM
+  under a PBKDF2-HMAC-SHA256-derived key (200k iterations, random
+  salt/IV), mode 0600. One key = one address (testnet uses the
+  testnet version byte); `newaddress` appends a key. Balances and
+  history are computed by scanning the local chain store
+  (`balance()`, `scanTransactions()`); spends select mature UTXOs
+  largest-first, add change to the first wallet address, sign every
+  input, and broadcast the transaction to the node over the normal
+  P2P protocol. Broadcast connects, handshakes, sends one `tx`
+  message and disconnects immediately, so
+  `PeerConnection::readAvailable()` returns complete buffered
+  messages even when EOF follows them at a message boundary (and
+  the server prunes the hung-up peer on the next poll) — otherwise
+  the transaction would be silently lost to the disconnect
+  (regression-tested; found in the M7 live smoke test). Passwords come from the terminal (echo disabled)
+  or `$BQP_WALLET_PASSWORD` for scripts; keys are never printed.
+- **Server deployment.** `RUNNING.md` documents copying the project
+  to a Linux server (e.g. Simba), a dedicated service user, the
+  example config, and a systemd unit (to be installed manually on
+  the server; the build environment's permission rules block
+  writing service files, so the project ships the unit text in the
+  guide instead of as an installable file).
+
 ## Regtest demo
 
 `RegtestRunner` + `bin/regtest.php` create two ML-DSA-65 wallets, mine a
@@ -298,5 +365,8 @@ work and QBTC balances are printed per node.
 M6 adds peer-to-peer networking in three sub-steps: M6a wire protocol
 and handshake (done, above), M6b block sync (done, above), and M6c
 mempool, transaction relay, mining, and most-work chain selection
-(done, above), with the multi-node `bin/regtest-net.php` demo. See
-`SECURITY.md` for the full list of known limitations.
+(done, above), with the multi-node `bin/regtest-net.php` demo. M7
+(done, above) makes the node runnable: daemon + config + loopback
+control, worker-process mining, encrypted wallet CLI, and distinct
+mainnet/testnet/regtest params with deterministic unspendable-genesis
+blocks. See `SECURITY.md` for the full list of known limitations.

@@ -54,6 +54,8 @@ composer install        # PHP 8.3+, Composer, OpenSSL 4.x CLI required
 ./vendor/bin/phpunit    # run the full test suite
 php bin/regtest.php     # local demo: mine a chain, spend, print balances
 php bin/regtest-net.php # multi-node demo: 3 nodes sync + relay transactions
+php bin/node.php --network=testnet --datadir=./data/testnet   # run a node (see below)
+php bin/wallet.php create --network=testnet                   # create a wallet
 ```
 
 ## Run the tests
@@ -102,6 +104,45 @@ folders, mines on node 1 and shows the others syncing, submits Alice's
 spend of the matured genesis coinbase to Bob (node 3) and shows it being
 relayed to every mempool and mined by node 1, then prints each node's
 height, tip, cumulative work and QBTC balances.
+
+## Run your own node & wallet
+
+```bash
+php bin/node.php --config=config/node.example.ini   # long-running node daemon
+```
+
+`bin/node.php` is a daemon with a config file (network, data dir,
+bind/port, `--connect` peers, mining on/off + worker threads +
+payout address), file logging, clean Ctrl+C shutdown, and a
+loopback-only control interface (height/peers/mempool/status,
+start/stop mining) authenticated by a cookie file
+(`<datadir>/.cookie`, mode 0600). Mining is **off by default**;
+when on it runs in background worker processes so the node keeps
+syncing and relaying. Testnet has its own magic, port (28742) and
+genesis block; **mainnet is not launched** (its params are
+placeholders and the daemon refuses to bootstrap a fresh mainnet
+chain). For a 24/7 Linux server setup, see **`RUNNING.md`**.
+
+```bash
+php bin/wallet.php create --network=testnet
+php bin/wallet.php newaddress --network=testnet
+php bin/wallet.php balance --network=testnet
+php bin/wallet.php listtransactions --network=testnet
+php bin/wallet.php send <address> 1.5 --fee=0.001 --network=testnet
+```
+
+The wallet file is encrypted (AES-256-GCM under a PBKDF2-derived
+key from your password, mode 0600); private keys are never printed.
+
+> **Backing up your wallet (important):** back up the wallet file
+> (`<datadir>/wallet.dat`, default `~/.bqp/<network>/wallet.dat`)
+> **and** remember its password. Together they are the *only* way
+> to recover your keys — there is no seed phrase or password reset.
+> Copy the encrypted file somewhere safe (it is useless without the
+> password, so an encrypted backup drive/USB is ideal), and store
+> the password separately. Lose either one and the coins are gone.
+> Never share the password or give anyone the wallet file unless
+> you mean to give them the coins.
 
 ## Status
 
@@ -188,6 +229,23 @@ height, tip, cumulative work and QBTC balances.
   cross-node relay-and-mine scenario. `php bin/regtest-net.php` runs
   three connected nodes through mine → sync → relay → mine and prints
   QBTC balances.
+- M7 — Runnable node daemon & wallet: done. `bin/node.php` runs a
+  long-lived node from a config file (network/data dir/bind/port,
+  repeatable `--connect` peers, mining on/off + thread count + payout
+  address), logs to a file, shuts down cleanly on Ctrl+C, and exposes a
+  loopback-only, cookie-authenticated (0600) control interface for
+  status/peers/height/mempool and start/stop mining. Mining is off by
+  default and, when on, runs in separate worker processes
+  (`--mine-worker`, strided nonce search) so sync/relay never block.
+  `bin/wallet.php` creates an encrypted wallet (PBKDF2 + AES-256-GCM,
+  0600, keys never printed), manages addresses, shows balances and
+  transaction history, and sends with a fee (broadcast over P2P).
+  Testnet gets its own magic, port and deterministic genesis block;
+  every network's genesis subsidy is locked to an unspendable hash
+  (no premine) and coinbase maturity is **100 on mainnet, testnet and
+  regtest alike** (the regtest-net *demo* alone shortens it to 2;
+  locked in by test). Mainnet stays unlaunched. See `RUNNING.md` for
+  running a node 24/7 on a Linux server.
 
 This project studied the (Unlicense) `bitcoin-php` library for structure and
 ideas only; all code here is written fresh.

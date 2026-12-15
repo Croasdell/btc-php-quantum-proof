@@ -161,6 +161,23 @@ final class Blockchain
     }
 
     /**
+     * Create and connect this network's deterministic genesis block
+     * (see ChainParams::genesisBlock). Every node on the network gets
+     * the identical genesis block, which is what makes independently
+     * started nodes able to sync with each other. The genesis subsidy
+     * is locked to a hash nobody can spend from (no premine).
+     */
+    public function initNetworkGenesis(): Block
+    {
+        if ($this->blocks !== []) {
+            throw new RuntimeException('Chain already initialized');
+        }
+        $genesis = $this->params->genesisBlock();
+        $this->connectBlock($genesis);
+        return $genesis;
+    }
+
+    /**
      * Validate and connect the next block on top of the tip.
      *
      * @throws InvalidBlockException on any consensus failure
