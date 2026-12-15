@@ -52,7 +52,10 @@ composer install
 
 - M1 — Keys & addresses: done (ML-DSA-65 + SLH-DSA-SHA2-128s keygen/sign/verify,
   PQ addresses, network IDs)
-- M2 — Transactions & signing: next
+- M2 — Transactions & signing: done. Big PQ keys/signatures live in a separate
+  witness section excluded from the txid (SegWit-style, no malleability); each
+  input's sighash commits to the network ID, the whole base transaction, and
+  the amount + lock of the output being spent.
 - M3 — Blocks & proof-of-work
 - M4 — Local single-node chain
 - M5 — Full test suite polish + docs
