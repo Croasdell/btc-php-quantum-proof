@@ -1,0 +1,61 @@
+# btc-php-quantum-proof
+
+A quantum-resistant Bitcoin-style cryptocurrency written in PHP.
+A brand-new chain — not a change to real Bitcoin.
+
+**Experimental, not audited, not for real money.**
+
+Owner and copyright: Ian Croasdell. MIT licence (see `LICENSE`).
+An open project to help humanity.
+
+## Quantum-resistance approach
+
+- **Signatures:** NIST post-quantum schemes via the system OpenSSL:
+  - **ML-DSA-65** (FIPS 204, Dilithium) — main scheme. Signature ~3309 bytes.
+  - **SLH-DSA-SHA2-128s** (FIPS 205, SPHINCS+) — conservative option. Signature ~7856 bytes.
+- Behind a `SignatureProvider` interface (`src/Crypto/SignatureProvider.php`), so a
+  native PHP implementation can be swapped in later. No crypto primitives are
+  implemented by hand — OpenSSL 4.x is the provider.
+- **Hashing:** SHA-256 / SHA3-256 (256-bit outputs).
+- **Addresses:** fixed short length — a 32-byte hash of the public key
+  (`SHA-256(SHA3-256(publicKey))`) plus version byte and checksum, Base58Check
+  encoded. The full public key (ML-DSA-65 PEM ~2.7 KB; raw key 1952 bytes) and
+  the signature go into the transaction input when spending, not the address.
+- **Replay protection:** a chain/network ID is included in every signed message,
+  so a signature made for one network cannot be replayed on another.
+- **Private keys** are passed to OpenSSL via temp files with `0600` permissions,
+  deleted immediately after use.
+
+Real sizes for planning (later milestones):
+
+| Item | Size |
+|---|---|
+| ML-DSA-65 public key (raw) | 1952 bytes |
+| ML-DSA-65 signature | 3309 bytes |
+| SLH-DSA-128s signature | 7856 bytes |
+| PQ address hash payload | 32 bytes (+1 version +4 checksum) |
+
+## Requirements
+
+- PHP 8.3+
+- Composer
+- OpenSSL 4.x CLI (`openssl genpkey` / `pkeyutl` with ML-DSA and SLH-DSA)
+
+## Run the tests
+
+```bash
+composer install
+./vendor/bin/phpunit
+```
+
+## Status
+
+- M1 — Keys & addresses: done (ML-DSA-65 + SLH-DSA-SHA2-128s keygen/sign/verify,
+  PQ addresses, network IDs)
+- M2 — Transactions & signing: next
+- M3 — Blocks & proof-of-work
+- M4 — Local single-node chain
+- M5 — Full test suite polish + docs
+
+This project studied the (Unlicense) `bitcoin-php` library for structure and
+ideas only; all code here is written fresh.
