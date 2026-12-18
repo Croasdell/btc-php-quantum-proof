@@ -198,6 +198,70 @@ class WalletTest extends TestCase
         $wallet->createSpend($chain, self::$provider, $this->bobAddress()->toString(), 1_000_000 * $coin, $fee);
     }
 
+    public function testCreateSpendRejectsAmountPlusFeeAboveMoneyCap(): void
+    {
+        $coin = ChainParams::COIN;
+        $path = $this->tempDir() . '/wallet.dat';
+        $wallet = Wallet::create($path, 'pw12345', 'regtest', self::$provider);
+        $walletAddress = $wallet->addresses()[0];
+
+        $params = ChainParams::regtest()->withCoinbaseMaturity(2);
+        $now = 1_800_000_000;
+        $chain = new Blockchain(
+            $params,
+            self::$provider,
+            ChainStoreFactory::inMemory(),
+            static fn (): int => $now,
+        );
+        $genesisTs = $now - 100_000;
+        $chain->initGenesis(Output::payToAddress(50 * $coin, $walletAddress), $genesisTs);
+        $this->mineBlock($chain, [], $genesisTs + 600, $walletAddress);
+
+        // amount + fee above the 21M cap must be rejected up front,
+        // not silently produce a transaction the mempool/block rules
+        // would reject (or overflow the running sums).
+        try {
+            $wallet->createSpend(
+                $chain,
+                self::$provider,
+                $this->bobAddress()->toString(),
+                ChainParams::MAX_MONEY,
+                1,
+            );
+            $this->fail('Amount + fee above MAX_MONEY must be rejected');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('maximum money supply cap', $e->getMessage());
+        }
+
+        // Just under the cap is accepted (funds permitting the error is
+        // insufficient funds, not the cap check).
+        try {
+            $wallet->createSpend(
+                $chain,
+                self::$provider,
+                $this->bobAddress()->toString(),
+                ChainParams::MAX_MONEY,
+                0,
+            );
+            $this->fail('MAX_MONEY amount with zero fee should pass the cap check');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Insufficient funds', $e->getMessage());
+        }
+    }
+
+    public function testSaveCreatesMissingWalletDirectory(): void
+    {
+        $path = $this->tempDir() . '/nested/wallets/wallet.dat';
+        $wallet = Wallet::create($path, 'pw12345', 'regtest', self::$provider);
+        $this->assertFileExists($path);
+        $this->assertSame(0600, \fileperms($path) & 0777);
+
+        // Reloading works and the created directory is 0700.
+        $this->assertSame(0700, \fileperms(\dirname($path)) & 0777);
+        $reloaded = Wallet::load($path, 'pw12345');
+        $this->assertSame($wallet->addresses()[0]->toString(), $reloaded->addresses()[0]->toString());
+    }
+
     public function testImmatureCoinbaseIsNotSpendable(): void
     {
         $coin = ChainParams::COIN;

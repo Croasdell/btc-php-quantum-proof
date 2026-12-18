@@ -132,6 +132,10 @@ final class Wallet
         if ($ciphertext === false) {
             throw new RuntimeException('Wallet encryption failed');
         }
+        $dir = \dirname($this->path);
+        if (!\is_dir($dir) && !\mkdir($dir, 0700, true) && !\is_dir($dir)) {
+            throw new RuntimeException("Could not create wallet directory {$dir}");
+        }
         $data = \json_encode([
             'format' => self::FORMAT,
             'network' => $this->networkId,
@@ -144,10 +148,6 @@ final class Wallet
         ]);
         if ($data === false) {
             throw new RuntimeException('Failed to serialize wallet file');
-        }
-        $dir = \dirname($this->path);
-        if (!\is_dir($dir)) {
-            \mkdir($dir, 0700, true);
         }
         if (\file_put_contents($this->path, $data . "\n", \LOCK_EX) === false) {
             throw new RuntimeException("Could not write wallet file {$this->path}");
@@ -266,6 +266,12 @@ final class Wallet
         $params = $chain->getParams();
         $recipient = PQAddress::fromString($toAddress, $params->getAddressVersion(), $params->getNetworkId());
 
+        if ($amount > ChainParams::MAX_MONEY - $fee) {
+            // Overflow-safe: amount + fee must fit the money cap.
+            throw new InvalidArgumentException(
+                'Amount + fee exceeds the maximum money supply cap'
+            );
+        }
         $target = $amount + $fee;
         $selected = [];
         $sum = 0;
