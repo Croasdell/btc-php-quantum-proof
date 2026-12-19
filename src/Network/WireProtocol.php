@@ -122,7 +122,9 @@ final class WireProtocol
         }
 
         $command = rtrim(substr($buffer, 4, self::COMMAND_SIZE), "\x00");
-        self::assertValidCommand($command);
+        if (!self::isValidCommand($command)) {
+            throw new ProtocolException("Invalid command name in message header");
+        }
 
         $length = unpack('V', substr($buffer, 16, 4))[1];
         if ($length > self::MAX_PAYLOAD_SIZE) {
@@ -165,11 +167,16 @@ final class WireProtocol
     }
 
     /** Command names are short lowercase ASCII identifiers, Bitcoin-style. */
+    private static function isValidCommand(string $command): bool
+    {
+        return $command !== ''
+            && strlen($command) <= self::COMMAND_SIZE
+            && preg_match('/^[a-z][a-z0-9]*$/', $command) === 1;
+    }
+
     private static function assertValidCommand(string $command): void
     {
-        if ($command === '' || strlen($command) > self::COMMAND_SIZE
-            || preg_match('/^[a-z][a-z0-9]*$/', $command) !== 1
-        ) {
+        if (!self::isValidCommand($command)) {
             throw new InvalidArgumentException("Invalid command name '{$command}'");
         }
     }

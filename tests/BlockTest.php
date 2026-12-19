@@ -352,4 +352,32 @@ class BlockTest extends TestCase
             $this->assertSame($bits, ProofOfWork::targetToBits(ProofOfWork::bitsToTarget($bits)));
         }
     }
+
+    public function testRetargetClamps256BitOverflowInsteadOfWrappingToZero(): void
+    {
+        $params = new ChainParams(
+            networkId: 'regtest',
+            powLimitBits: 0x207FFFFF,
+            targetSpacing: 600,
+            retargetInterval: 10,
+            genesisBits: 0x20400000,
+        );
+
+        // 0x20400000 * 4 = 2^256 (33 bytes: 0x01 followed by 32 zero bytes).
+        // Previously normalize32() truncated the high byte to all zeros, returning bits = 0.
+        $exactWrap = $this->history(10, 3000, 0x20400000, 1_000_000);
+        $bitsExact = ProofOfWork::nextRequiredBits(10, $exactWrap, $params);
+        $this->assertSame(0x207FFFFF, $bitsExact);
+
+        // 0x20500000 * 4 overflows 256 bits with non-zero low bytes below powLimit.
+        $nonZeroWrap = $this->history(10, 3000, 0x20500000, 1_000_000);
+        $bitsNonZero = ProofOfWork::nextRequiredBits(10, $nonZeroWrap, $params);
+        $this->assertSame(0x207FFFFF, $bitsNonZero);
+
+        // Very fast interval on a tiny target must never underflow to an unminable zero target.
+        $tinyFast = $this->history(10, 100, 0x01010000, 1_000_000);
+        $bitsTiny = ProofOfWork::nextRequiredBits(10, $tinyFast, $params);
+        $this->assertNotSame(0, $bitsTiny);
+        $this->assertSame(0x01010000, $bitsTiny);
+    }
 }

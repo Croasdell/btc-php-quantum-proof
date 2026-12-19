@@ -343,7 +343,11 @@ if ($miningEnabled) {
 
 try {
     while (!$shutdown) {
-        $node->poll(25);
+        try {
+            $node->poll(25);
+        } catch (\Throwable $e) {
+            $log('ERROR in node poll: ' . $e->getMessage());
+        }
         $controlServer?->poll();
 
         // Retry outbound peers that are not connected yet.

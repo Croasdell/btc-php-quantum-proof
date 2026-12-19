@@ -468,6 +468,51 @@ class NetworkTest extends TestCase
         $this->assertSame(0, $server->getPeerCount());
     }
 
+    public function testTryDecodeRejectsMalformedCommandAsProtocolException(): void
+    {
+        $magic = WireProtocol::magicFor('regtest');
+        $zeroLenAndChecksum = pack('V', 0) . WireProtocol::checksum('');
+
+        foreach (['PING', '', "pi\x00ng", "\xff\x01\x02bad", 'bad-cmd'] as $badCommand) {
+            $frame = $magic . str_pad($badCommand, WireProtocol::COMMAND_SIZE, "\x00") . $zeroLenAndChecksum;
+            $this->assertSame(WireProtocol::HEADER_SIZE, strlen($frame));
+            try {
+                WireProtocol::tryDecode('regtest', $frame);
+                $this->fail("Malformed wire command should have thrown ProtocolException");
+            } catch (ProtocolException $e) {
+                $this->assertStringContainsString('Invalid command', $e->getMessage());
+            }
+        }
+    }
+
+    public function testHostileMalformedCommandPacketDropsPeerWithoutCrashing(): void
+    {
+        $server = $this->makeServer();
+        $raw = stream_socket_client('tcp://' . $server->getAddress(), $errno, $errstr, 5.0);
+        $this->assertNotFalse($raw);
+        stream_set_blocking($raw, false);
+
+        // Exact 24-byte frame: valid regtest magic, invalid uppercase command, 0-byte payload.
+        $hostile = WireProtocol::magicFor('regtest')
+            . str_pad('PING', WireProtocol::COMMAND_SIZE, "\x00")
+            . pack('V', 0)
+            . WireProtocol::checksum('');
+        $this->assertSame(24, strlen($hostile));
+        fwrite($raw, $hostile);
+
+        for ($i = 0; $i < 500 && $server->getDroppedPeerCount() === 0; $i++) {
+            $server->poll(5);
+            usleep(1000);
+        }
+        \fclose($raw);
+
+        $this->assertGreaterThanOrEqual(1, $server->getDroppedPeerCount());
+        $this->assertSame(0, $server->getPeerCount());
+        $scores = array_values($server->getBanScores());
+        $this->assertNotEmpty($scores);
+        $this->assertGreaterThanOrEqual(NetworkServer::BAN_SCORE_PROTOCOL_ERROR, max($scores));
+    }
+
     public function testMaxPeersEnforced(): void
     {
         $server = $this->makeServer(maxPeers: 1);

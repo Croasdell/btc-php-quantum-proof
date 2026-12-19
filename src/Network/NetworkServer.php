@@ -260,7 +260,18 @@ final class NetworkServer
                 $remote === false ? '' : $remote,
                 true
             );
-            $peer->beginHandshake($this->bestHeight, $this->handshakeTimeoutSec);
+            try {
+                $peer->beginHandshake($this->bestHeight, $this->handshakeTimeoutSec);
+            } catch (ProtocolException $e) {
+                $address = $peer->getRemoteAddress();
+                if ($address !== '') {
+                    $this->banScores[$address] = ($this->banScores[$address] ?? 0) + self::BAN_SCORE_PROTOCOL_ERROR;
+                }
+                $errors[] = ['peer' => $address, 'error' => $e->getMessage()];
+                $peer->close();
+                $this->droppedPeers++;
+                continue;
+            }
             $this->peers[] = $peer;
             $newPeers[] = $peer;
 

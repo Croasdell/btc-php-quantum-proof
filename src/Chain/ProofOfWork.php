@@ -9,6 +9,7 @@ use BtcQuantumProof\Block\BlockHeader;
 use InvalidArgumentException;
 use RuntimeException;
 use function chr;
+use function ltrim;
 use function ord;
 use function strcmp;
 use function strlen;
@@ -232,8 +233,18 @@ final class ProofOfWork
 
         $newTarget = self::divSmall(self::mulSmall(self::bitsToTarget($prev->getBits()), $clamped), $targetTimespan)[0];
         $powLimit = self::bitsToTarget($params->getPowLimitBits());
-        if (strcmp(self::normalize32($newTarget), $powLimit) > 0) {
+        $trimmed = ltrim($newTarget, "\x00");
+        if (strlen($trimmed) > 32) {
+            // Exceeded 256 bits — clamp to powLimit before normalize32() can truncate the high byte.
             $newTarget = $powLimit;
+        } else {
+            $newTarget = self::normalize32($trimmed);
+            if ($newTarget === str_repeat("\x00", 32)) {
+                // Defensive floor: retargeting must never produce an unminable zero target.
+                $newTarget = str_repeat("\x00", 31) . "\x01";
+            } elseif (strcmp($newTarget, $powLimit) > 0) {
+                $newTarget = $powLimit;
+            }
         }
 
         /** @var int $bits */
