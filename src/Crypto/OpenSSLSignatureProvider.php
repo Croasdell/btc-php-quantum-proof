@@ -119,6 +119,9 @@ class OpenSSLSignatureProvider implements SignatureProvider
 
     public function verify(string $message, string $signature, string $publicKeyPem, string $algorithm): bool
     {
+        // Tested against OpenSSL 4.1.1 (php83, Ubuntu). The check below is
+        // strict: any non-zero exit from `openssl pkeyutl -verify` is a
+        // false signature. Do not loosen it.
         $this->assertSupported($algorithm);
 
         $tmpDir = sys_get_temp_dir();

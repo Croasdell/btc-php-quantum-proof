@@ -246,6 +246,7 @@ final class Blockchain
             // Never retry a block (or a descendant of one) that failed
             // validation before; remember this one as invalid too.
             $this->invalidBlocks[$hash] = true;
+            $this->store->saveInvalidBlockHash($hash);
             unset($this->sideBlocks[$hash], $this->sideWork[$hash]);
             throw new InvalidBlockException('Block is marked invalid (it or an ancestor failed validation)');
         }
@@ -255,6 +256,7 @@ final class Blockchain
                 $this->connectBlock($block);
             } catch (InvalidBlockException $e) {
                 $this->invalidBlocks[$hash] = true;
+                $this->store->saveInvalidBlockHash($hash);
                 throw $e;
             }
             return $this->getHeight();
@@ -316,6 +318,7 @@ final class Blockchain
             }
         } catch (InvalidBlockException $e) {
             $this->invalidBlocks[$current->hash()] = true;
+            $this->store->saveInvalidBlockHash($current->hash());
             unset($this->sideBlocks[$current->hash()], $this->sideWork[$current->hash()]);
             // Roll back: drop any connected branch prefix, reconnect the
             // original best-chain blocks from the snapshot.
@@ -371,6 +374,8 @@ final class Blockchain
     public function markBlockInvalid(string $hash): void
     {
         $this->invalidBlocks[$hash] = true;
+        // Persist the mark so a restart does not re-accept the block.
+        $this->store->saveInvalidBlockHash($hash);
         unset($this->sideBlocks[$hash], $this->sideWork[$hash]);
     }
 
@@ -552,6 +557,11 @@ final class Blockchain
     /** Replay persisted blocks (validating as we go) to rebuild state after restart. */
     private function loadFromStore(): void
     {
+        // Restore invalid-block marks first so a restart does not re-accept
+        // a block (or a descendant of one) that failed validation before.
+        foreach ($this->store->loadInvalidBlockHashes() as $hash) {
+            $this->invalidBlocks[$hash] = true;
+        }
         $stored = $this->store->loadBlocks();
         foreach ($stored as $block) {
             $this->connectBlock($block);

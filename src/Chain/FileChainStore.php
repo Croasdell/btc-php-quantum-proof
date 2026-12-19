@@ -15,6 +15,8 @@ final class FileChainStore implements ChainStore
 {
     /** @var array<int, array{hash: string, block: string, undo: string}> */
     private array $rows = [];
+    /** @var array<string, true> raw 32-byte hashes of invalid blocks */
+    private array $invalidHashes = [];
 
     public function __construct(private readonly string $path)
     {
@@ -28,6 +30,21 @@ final class FileChainStore implements ChainStore
             if (\is_array($data)) {
                 foreach ($data as $height => $row) {
                     $this->rows[(int)$height] = $row;
+                }
+            }
+        }
+        $invalidPath = $path . '.invalid';
+        if (\is_file($invalidPath)) {
+            $json = \file_get_contents($invalidPath);
+            $list = $json === false ? null : \json_decode($json, true);
+            if (\is_array($list)) {
+                foreach ($list as $hex) {
+                    // Skip anything that is not a 32-byte hex block hash, so a
+                    // damaged or hand-edited file cannot raise warnings.
+                    if (!\is_string($hex) || \preg_match('/^[0-9a-fA-F]{64}$/', $hex) !== 1) {
+                        continue;
+                    }
+                    $this->invalidHashes[\hex2bin($hex)] = true;
                 }
             }
         }
@@ -69,6 +86,24 @@ final class FileChainStore implements ChainStore
     public function count(): int
     {
         return \count($this->rows);
+    }
+
+    public function loadInvalidBlockHashes(): array
+    {
+        return \array_keys($this->invalidHashes);
+    }
+
+    public function saveInvalidBlockHash(string $hash): void
+    {
+        if (isset($this->invalidHashes[$hash])) {
+            return;
+        }
+        $this->invalidHashes[$hash] = true;
+        \file_put_contents(
+            $this->path . '.invalid',
+            \json_encode(\array_map('\bin2hex', \array_keys($this->invalidHashes))),
+            \LOCK_EX
+        );
     }
 
     private function flush(): void

@@ -3,3 +3,14 @@ vendor/
 composer.phar
 .phpunit.result.cache
 coverage/
+
+# Local chain data, node secrets and wallets (never commit these)
+*.sqlite3
+*.sqlite3-*
+*.sqlite
+*.invalid
+.cookie
+wallet*.json
+/data/
+/datadir/
+/.bqp/

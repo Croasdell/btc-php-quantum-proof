@@ -12,6 +12,8 @@ final class InMemoryChainStore implements ChainStore
     private array $blocks = [];
     /** @var array<int, UndoData> */
     private array $undos = [];
+    /** @var array<string, true> raw 32-byte hashes of invalid blocks */
+    private array $invalidHashes = [];
 
     public function saveBlock(int $height, Block $block, UndoData $undo): void
     {
@@ -38,5 +40,15 @@ final class InMemoryChainStore implements ChainStore
     public function count(): int
     {
         return \count($this->blocks);
+    }
+
+    public function loadInvalidBlockHashes(): array
+    {
+        return \array_keys($this->invalidHashes);
+    }
+
+    public function saveInvalidBlockHash(string $hash): void
+    {
+        $this->invalidHashes[$hash] = true;
     }
 }

@@ -19,6 +19,17 @@ interface ChainStore
     /** @return Block[] all stored blocks in ascending height order */
     public function loadBlocks(): array;
 
+    /**
+     * Hashes of blocks previously marked invalid and persistently refused,
+     * replayed into Blockchain on open so a restart does not re-accept them.
+     *
+     * @return string[] raw 32-byte block hashes
+     */
+    public function loadInvalidBlockHashes(): array;
+
+    /** Remember a block hash as permanently invalid (survives restart). */
+    public function saveInvalidBlockHash(string $hash): void;
+
     public function loadUndo(int $height): ?UndoData;
 
     public function count(): int;

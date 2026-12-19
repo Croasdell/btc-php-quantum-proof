@@ -109,6 +109,10 @@ spend of the matured genesis coinbase to Bob (node 3) and shows it being
 relayed to every mempool and mined by node 1, then prints each node's
 height, tip, cumulative work and QBTC balances.
 
+Both demos need a fresh data directory: if the folder already holds a
+chain from an earlier run, the demo stops with "A chain already exists".
+Clear that folder yourself before rerunning, or pass a new path.
+
 ## Run your own node & wallet
 
 ```bash

@@ -38,6 +38,7 @@ final class SqliteChainStore implements ChainStore
         $this->pdo->exec('PRAGMA journal_mode=WAL');
         $this->pdo->exec('CREATE TABLE IF NOT EXISTS blocks (height INTEGER PRIMARY KEY, hash TEXT NOT NULL UNIQUE, data BLOB NOT NULL)');
         $this->pdo->exec('CREATE TABLE IF NOT EXISTS undo (height INTEGER PRIMARY KEY, data BLOB NOT NULL)');
+        $this->pdo->exec('CREATE TABLE IF NOT EXISTS invalid_blocks (hash TEXT PRIMARY KEY)');
     }
 
     public function saveBlock(int $height, Block $block, UndoData $undo): void
@@ -88,5 +89,21 @@ final class SqliteChainStore implements ChainStore
     public function count(): int
     {
         return (int)$this->pdo->query('SELECT COUNT(*) FROM blocks')->fetchColumn();
+    }
+
+    public function loadInvalidBlockHashes(): array
+    {
+        $rows = $this->pdo->query('SELECT hash FROM invalid_blocks')->fetchAll(PDO::FETCH_COLUMN);
+        $hashes = [];
+        foreach ($rows as $hex) {
+            $hashes[] = \hex2bin((string)$hex);
+        }
+        return $hashes;
+    }
+
+    public function saveInvalidBlockHash(string $hash): void
+    {
+        $stmt = $this->pdo->prepare('INSERT OR IGNORE INTO invalid_blocks (hash) VALUES (:hash)');
+        $stmt->execute([':hash' => \bin2hex($hash)]);
     }
 }
