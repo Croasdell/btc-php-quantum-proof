@@ -1,0 +1,14 @@
+.git
+.phpunit.cache
+.phpunit.result.cache
+coverage
+vendor
+data
+datadir
+.bqp
+*.sqlite3
+*.sqlite3-*
+*.sqlite
+*.invalid
+.cookie
+wallet*.json

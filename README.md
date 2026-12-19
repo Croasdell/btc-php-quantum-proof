@@ -51,15 +51,66 @@ Real sizes for planning (later milestones):
   and falls back), and `pdo_sqlite` is preferred for chain storage
   (a JSON file fallback is built in)
 
-## Quick start
+## Quickstart (Download, Run & Mine in 2 Minutes)
+
+This is an **experimental, open-source post-quantum PHP testnet prototype** (mainnet is not launched, MIT licensed — pull requests and bug reports are very welcome).
+
+### Option A: Docker (easiest — includes PHP 8.3 + OpenSSL 4.1.1)
+
+No need to compile OpenSSL 4 on your host machine.
+
+**1. Clone the repository and build the image**
 
 ```bash
-composer install        # PHP 8.3+, Composer, OpenSSL 4.x CLI required
+git clone https://github.com/Croasdell/btc-php-quantum-proof.git
+cd btc-php-quantum-proof
+docker build -t qbtc .
+```
+
+**2. Run the test suite or the instant regtest demo**
+
+```bash
+docker run --rm qbtc ./vendor/bin/phpunit   # full test suite
+docker run --rm qbtc                        # local regtest demo (101 blocks + PQ spend)
+```
+
+**3. Create an encrypted testnet wallet and copy your payout address**
+
+```bash
+docker volume create qbtc-data
+docker run --rm -it -v qbtc-data:/data qbtc \
+  php bin/wallet.php create --wallet=/data/wallet.json --network=testnet
+```
+
+(Or pass `-e BQP_WALLET_PASSWORD="your-password"` for non-interactive use.)
+
+**4. Start mining QBTC on your local testnet**
+
+Replace `<YOUR_ADDRESS>` with the address printed in step 3. Each block pays **50 QBTC**; press `Ctrl+C` to stop cleanly whenever you have mined enough blocks:
+
+```bash
+docker run --rm -it -v qbtc-data:/data qbtc \
+  php bin/node.php --datadir=/data/node --network=testnet --mining=on --payoutaddress=<YOUR_ADDRESS>
+```
+
+**5. Check your mined balance**
+
+```bash
+docker run --rm -it -v qbtc-data:/data qbtc \
+  php bin/wallet.php balance --wallet=/data/wallet.json --datadir=/data/node
+```
+
+### Option B: Native PHP 8.3+ & OpenSSL 4.x
+
+If you already have PHP 8.3+, Composer, and OpenSSL 4.x CLI (with ML-DSA-65 / SLH-DSA support) on your `PATH`:
+
+```bash
+composer install
 ./vendor/bin/phpunit    # run the full test suite
 php bin/regtest.php     # local demo: mine a chain, spend, print balances
 php bin/regtest-net.php # multi-node demo: 3 nodes sync + relay transactions
-php bin/node.php --network=testnet --datadir=./data/testnet   # run a node (see below)
-php bin/wallet.php create --network=testnet                   # create a wallet
+php bin/wallet.php create --network=testnet
+php bin/node.php --network=testnet --datadir=./data/testnet --mining=on --payoutaddress=<YOUR_ADDRESS>
 ```
 
 ## Run the tests
